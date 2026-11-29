@@ -53,7 +53,7 @@ bool bind_socket(int socket_fd, const std::string &ip_address, int port, Logger 
         logger.log(
             LogLevel::ERROR,
             owner,
-            std::string("IP address conversion failed") + strerror(error_code));
+            std::string("IP address conversion failed: ") + strerror(error_code));
         return false;
     }
 
@@ -76,7 +76,7 @@ bool bind_socket(int socket_fd, const std::string &ip_address, int port, Logger 
         logger.log(
             LogLevel::ERROR,
             owner,
-            std::string("Bind failed") + strerror(error_code));
+            std::string("Bind failed: ") + strerror(error_code));
         return false;
     }
 
@@ -96,7 +96,7 @@ bool start_listening(int socket_fd, int backlog, Logger &logger, const std::stri
         logger.log(
             LogLevel::ERROR,
             owner,
-            std::string("Listen failed") + strerror(error_code));
+            std::string("Listen failed: ") + strerror(error_code));
         return false;
     }
 
@@ -109,10 +109,9 @@ bool start_listening(int socket_fd, int backlog, Logger &logger, const std::stri
 }
 
 // ACCEPT AN INCOMING CLIENT
-int accept_client(int server_socket_fd, sockaddr_in &client_address, Logger &logger, const std::string owner)
+AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Logger &logger, const std::string owner)
 {
     socklen_t client_address_len = sizeof(client_address);
-
     int client_socket_fd = accept(
         server_socket_fd,
         reinterpret_cast<sockaddr *>(&client_address),
@@ -120,17 +119,30 @@ int accept_client(int server_socket_fd, sockaddr_in &client_address, Logger &log
 
     if (client_socket_fd < 0)
     {
-        if (errno == EINTR)
-        {
-            return -1;
-        }
-        // perror("Accept failed");
         int error_code = errno;
+        if (error_code == EINTR)
+        {
+            return {AcceptStatus::INTERRUPTED, -1};
+            ;
+        }
+        if (error_code == EWOULDBLOCK || error_code == EAGAIN)
+        {
+            return {AcceptStatus::TRANSIENT_ERROR, -1};
+            ;
+        }
+        if (error_code == ECONNABORTED)
+        {
+            logger.log(
+                LogLevel::WARN,
+                owner,
+                std::string("Connection Aborted | Reason: ") + strerror(error_code));
+            return {AcceptStatus::TRANSIENT_ERROR, -1};
+        }
         logger.log(
             LogLevel::ERROR,
             owner,
-            std::string("Accept failed") + strerror(error_code));
-        return -1;
+            std::string("Accept failed | Reason: ") + strerror(error_code));
+        return {AcceptStatus::FATAL_ERROR, -1};
     }
     std::ostringstream oss;
     oss << "Accepted connection from "
@@ -141,8 +153,9 @@ int accept_client(int server_socket_fd, sockaddr_in &client_address, Logger &log
     logger.log(
         LogLevel::INFO,
         owner,
-        oss.str());
-    return client_socket_fd;
+        oss.str());;
+    return {AcceptStatus::SUCCESS, client_socket_fd};
+    ;
 }
 
 ssize_t receive_data(int socket_fd, char *buffer, std::size_t buffer_size)
@@ -161,15 +174,31 @@ bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &lo
                                   MSG_NOSIGNAL);
         if (bytes_sent < 0)
         {
-            if (errno == EINTR)
-                continue;
-
-            // perror("Send failed");
             int error_code = errno;
-            logger.log(
-                LogLevel::ERROR,
-                owner,
-                std::string("Send failed") + strerror(error_code));
+            if (error_code == EINTR)
+                continue;
+            if (error_code == ECONNRESET)
+            {
+
+                logger.log(
+                    LogLevel::WARN,
+                    owner,
+                    "Client " + std::to_string(socket_fd) + " : Connection reset by peer | Reason: " + strerror(error_code));
+            }
+            else if (error_code == EPIPE)
+            {
+                logger.log(
+                    LogLevel::WARN,
+                    owner,
+                    "Client " + std::to_string(socket_fd) + " : Broken Pipe | Reason: " + strerror(error_code));
+            }
+            else
+            {
+                logger.log(
+                    LogLevel::ERROR,
+                    owner,
+                    "Client " + std::to_string(socket_fd) + " : Data Transmission Failed | Reason: " + strerror(error_code));
+            }
             return false;
         }
         else if (bytes_sent == 0)
@@ -178,7 +207,7 @@ bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &lo
             logger.log(
                 LogLevel::ERROR,
                 owner,
-                std::string("Send made no progress"));
+                "Client " + std::to_string(socket_fd) + " : Send made no progress");
             return false;
         }
         total_bytes_sent += static_cast<std::size_t>(bytes_sent);
@@ -191,7 +220,6 @@ void handle_client(int client_socket_fd, const ServerConfig &config, Logger &log
     std::vector<char> buffer(config.buffer_size);
     while (true)
     {
-
         // Receive data from the client
         ssize_t bytes_received = receive_data(
             client_socket_fd,
@@ -201,29 +229,33 @@ void handle_client(int client_socket_fd, const ServerConfig &config, Logger &log
         {
             // perror("Receive failed");
             int error_code = errno;
-            logger.log(
-                LogLevel::ERROR,
-                owner,
-                std::string("Receive failed") + strerror(error_code));
+            if (error_code == EINTR)
+                continue;
+
+            if (error_code == ECONNRESET)
+            {
+                logger.log(
+                    LogLevel::WARN,
+                    owner,
+                    "Client " + std::to_string(client_socket_fd) + " : Connection reset by peer | Reason: " + strerror(error_code));
+            }
+            else
+            {
+                logger.log(
+                    LogLevel::ERROR,
+                    owner,
+                    "Client " + std::to_string(client_socket_fd) + " : Data Receiving Failed | Reason: " + strerror(error_code));
+            }
             break;
         }
         else if (bytes_received == 0)
         {
-
-            // std::cout << "Connection Closed\n";
-            logger.log(LogLevel::INFO, owner, "Connection Closed");
-            // std::cout << "DEBUG: handle_client returning for FD: "
-            //   << client_socket_fd << std::endl;
-
+            logger.log(LogLevel::INFO, owner, "Client (FD: " + std::to_string(client_socket_fd) +")"+ " : Connection Closed");
             break;
         }
         std::ostringstream oss;
-        oss << "Received: " << bytes_received << " bytes";
+        oss << "From Client : " << client_socket_fd << " Received: " << bytes_received << " bytes";
         logger.log(LogLevel::DEBUG, owner, oss.str());
-
-        // std::cout.write(buffer.data(), bytes_received);
-        // std::cout << '\n';
-        // Send the received data back to the client (echo)
         if (!send_all(
                 client_socket_fd,
                 buffer.data(),
@@ -232,8 +264,6 @@ void handle_client(int client_socket_fd, const ServerConfig &config, Logger &log
         {
             break;
         }
-
-        // std::cout << "Echo sent successfully\n";
-        logger.log(LogLevel::DEBUG, owner, "Echo sent successfully");
+        logger.log(LogLevel::DEBUG, owner, "Echo sent successfully to client | (FD: " + std::to_string(client_socket_fd) + ")");
     }
 }

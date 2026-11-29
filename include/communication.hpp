@@ -7,13 +7,27 @@
 #include <string>
 #include "config.hpp"
 #include "logger.hpp"
+//====================================================
+enum class AcceptStatus
+{
+    SUCCESS,
+    INTERRUPTED,
+    TRANSIENT_ERROR,
+    FATAL_ERROR
+};
+
+struct AcceptResult
+{
+    AcceptStatus status;
+    int client_socket_fd;
+};
 
 int create_socket(Logger &logger, const std::string owner);
 bool bind_socket(int socket_fd, const std::string &ip_address, int port, Logger &logger, const std::string owner);
 bool start_listening(int socket_fd, int backlog, Logger &logger, const std::string owner);
 
 // Client connection
-int accept_client(int server_socket_fd,
+AcceptResult accept_client(int server_socket_fd,
                   sockaddr_in &client_address, Logger &logger, const std::string owner);
 
 // Receive data from a connected client.

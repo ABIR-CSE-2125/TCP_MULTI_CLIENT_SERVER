@@ -33,7 +33,7 @@ UniqueSocket &UniqueSocket::operator=(UniqueSocket &&other) noexcept
     return *this;
 }
 // Destructor
-UniqueSocket::~UniqueSocket()
+UniqueSocket::~UniqueSocket() noexcept
 {
     if (client_socket_fd >= 0)
     {
