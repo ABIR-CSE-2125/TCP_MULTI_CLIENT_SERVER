@@ -109,10 +109,10 @@ bool start_listening(int socket_fd, int backlog, Logger &logger, const std::stri
 }
 
 // ACCEPT AN INCOMING CLIENT
-AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Logger &logger, const std::string owner)
+AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Logger &logger, const std::string owner, AcceptOperation accept_operation)
 {
     socklen_t client_address_len = sizeof(client_address);
-    int client_socket_fd = accept(
+    int client_socket_fd = accept_operation(
         server_socket_fd,
         reinterpret_cast<sockaddr *>(&client_address),
         &client_address_len);
@@ -123,12 +123,10 @@ AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Lo
         if (error_code == EINTR)
         {
             return {AcceptStatus::INTERRUPTED, -1};
-            ;
         }
         if (error_code == EWOULDBLOCK || error_code == EAGAIN)
         {
             return {AcceptStatus::TRANSIENT_ERROR, -1};
-            ;
         }
         if (error_code == ECONNABORTED)
         {
@@ -153,7 +151,7 @@ AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Lo
     logger.log(
         LogLevel::INFO,
         owner,
-        oss.str());;
+        oss.str());
     return {AcceptStatus::SUCCESS, client_socket_fd};
     ;
 }

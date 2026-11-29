@@ -15,13 +15,33 @@
 constexpr const char *OWNER = "SERVER";
 volatile std::sig_atomic_t shutdown_requested = 0;
 
+int simulated_accept(int server_fd, sockaddr *address, socklen_t *address_len)
+{
+    static bool error_injected = false;
+
+    if (!error_injected)
+    {
+        error_injected = true;
+        errno = ECONNABORTED;
+        return -1;
+    }
+
+    return ::accept(server_fd, address, address_len);
+}
+
 void handle_shutdown_signal(int)
 {
     shutdown_requested = 1;
 }
 
-int main()
+int main(int argc, char *argv[])
 {
+    AcceptOperation accept_operation = &accept;
+
+    if (argc == 2 && std::string(argv[1]) == "--test-accept-econnaborted")
+    {
+        accept_operation = &simulated_accept;
+    }
 
     // Load Config
     ServerConfig config;
@@ -66,7 +86,7 @@ int main()
         sockaddr_in client_address{};
 
         AcceptResult result = accept_client(
-            socket_fd, client_address, logger, OWNER);
+            socket_fd, client_address, logger, OWNER, accept_operation);
 
         switch (result.status)
         {
