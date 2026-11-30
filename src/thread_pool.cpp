@@ -90,11 +90,18 @@ void ThreadPool::worker_job()
                 queue_mutex, active_clients, client_fd);
 
             lock.unlock();
-
-            // Worker starts handling client
             logger.log(
                 LogLevel::DEBUG, OWNER,
                 context + " | Worker started handling connection");
+
+            bool expected = true;
+
+            if (inject_worker_exception.compare_exchange_strong(expected, false))
+            {
+                throw std::runtime_error(
+                    "Injected exception for worker failure testing");
+            }
+            // Worker starts handling client
 
             // Handle client connection
             try

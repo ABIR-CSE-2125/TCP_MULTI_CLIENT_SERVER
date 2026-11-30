@@ -7,9 +7,11 @@
 #include <queue>
 #include <mutex>
 #include <condition_variable>
+#include <atomic>
 #include "config.hpp"
 #include "logger.hpp"
 #include "client_connection.hpp"
+
 class ThreadPool
 {
 private:
