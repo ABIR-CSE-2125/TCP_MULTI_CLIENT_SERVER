@@ -3,6 +3,7 @@
 #include "thread_pool.hpp"
 #include "unique_socket.hpp"
 #include "logger.hpp"
+#include "client_connection.hpp"
 //=======================================================
 #include <netinet/in.h>
 #include <iostream>
@@ -105,8 +106,11 @@ int main(int argc, char *argv[])
         case AcceptStatus::SUCCESS:
         {
             UniqueSocket client_socket(result.client_socket_fd);
-
-            if (!thread_pool.enqueue_client(std::move(client_socket)))
+            ClientConnection client_conn{
+                generate_connection_id(),
+                std::move(client_socket)};
+                
+            if (!thread_pool.enqueue_client(std::move(client_conn)))
             {
                 logger.log(
                     LogLevel::WARN,
