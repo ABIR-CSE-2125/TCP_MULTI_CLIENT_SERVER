@@ -21,7 +21,6 @@ void ThreadPool::worker_job()
         try
         {
             std::unique_lock<std::mutex> lock(queue_mutex);
-
             bool client_registered = false;
 
             condition.wait(lock, [this]
@@ -31,6 +30,7 @@ void ThreadPool::worker_job()
             {
                 return;
             }
+            
 
             UniqueSocket client_socket = std::move(client_queue.front());
             client_queue.pop();
@@ -75,7 +75,14 @@ void ThreadPool::worker_job()
                 LogLevel::DEBUG, OWNER,
                 "Client assigned to worker (FD: " +
                     std::to_string(client_fd) + ")");
+            bool expected = true;
 
+            if (inject_worker_exception.compare_exchange_strong(expected, false))
+            {
+                throw std::runtime_error(
+                    "Injected exception for worker failure testing");
+            }
+            
             // Handle client connection
             try
             {
@@ -121,8 +128,11 @@ void ThreadPool::worker_job()
 ThreadPool::ThreadPool(
     std::size_t num_threads,
     const ServerConfig &config_param,
-    Logger &logger_param)
-    : config(config_param), logger(logger_param)
+    Logger &logger_param,
+    bool test_worker_exception)
+    : config(config_param), 
+    logger(logger_param),
+    inject_worker_exception(test_worker_exception)
 {
     if (num_threads < 1)
     {

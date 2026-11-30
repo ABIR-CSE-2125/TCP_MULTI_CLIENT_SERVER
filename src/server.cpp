@@ -77,7 +77,7 @@ int main(int argc, char *argv[])
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
     // Create The Thread pool
-    ThreadPool thread_pool(config.num_thread, config, logger);
+    ThreadPool thread_pool(config.num_thread, config, logger,true);
     // Start accpeting and handling Clients
     bool server_running = true;
 
