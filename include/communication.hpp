@@ -27,20 +27,21 @@ struct AcceptResult
     int client_socket_fd;
 };
 
-int create_socket(Logger &logger, const std::string owner);
-bool bind_socket(int socket_fd, const std::string &ip_address, int port, Logger &logger, const std::string owner);
-bool start_listening(int socket_fd, int backlog, Logger &logger, const std::string owner);
+int create_socket(Logger &logger, const std::string &owner);
+bool bind_socket(int socket_fd, const std::string &ip_address, int port, Logger &logger, const std::string &owner);
+bool start_listening(int socket_fd, int backlog, Logger &logger, const std::string &owner);
 
 // Client connection
-AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Logger &logger, const std::string owner, AcceptOperation accept_operation);
+AcceptResult accept_client(int server_socket_fd,
+                  sockaddr_in &client_address, Logger &logger, const std::string owner);
 
 // Receive data from a connected client.
 ssize_t receive_data(int socket_fd, char *buffer, std::size_t buffer_size);
 
 // Send all the supplied data, handling partial sends.
-bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &logger, const std::string owner);
+bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &logger, const std::string &owner);
 
 #endif
 
 // Handle client
-void handle_client(int client_socket_fd, const ServerConfig &config, Logger &logger, const std::string owner);
+void handle_client(int client_socket_fd, const ServerConfig &config, Logger &logger, const std::string &owner);

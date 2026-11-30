@@ -13,7 +13,7 @@
 #include <cstring>
 #include <sstream>
 
-int create_socket(Logger &logger, const std::string owner)
+int create_socket(Logger &logger, const std::string &owner)
 {
     int socket_fd = socket(AF_INET, SOCK_STREAM, 0);
 
@@ -34,7 +34,7 @@ int create_socket(Logger &logger, const std::string owner)
 }
 
 // BIND SOCKET TO AN IP ADDRESS AND PORT
-bool bind_socket(int socket_fd, const std::string &ip_address, int port, Logger &logger, const std::string owner)
+bool bind_socket(int socket_fd, const std::string &ip_address, int port, Logger &logger, const std::string &owner)
 {
     sockaddr_in server_address{};
 
@@ -63,7 +63,7 @@ bool bind_socket(int socket_fd, const std::string &ip_address, int port, Logger 
         logger.log(
             LogLevel::ERROR,
             owner,
-            std::string("Invalid IP address format"));
+            std::string("Invalid IP Address | IP: " + ip_address));
         return false;
     }
 
@@ -82,12 +82,12 @@ bool bind_socket(int socket_fd, const std::string &ip_address, int port, Logger 
 
     std::ostringstream oss;
     oss << "Socket bound to " << ip_address << ":" << port << "\n";
-    logger.log(LogLevel::INFO, "SERVER", oss.str());
+    logger.log(LogLevel::INFO, owner, oss.str());
     return true;
 }
 
 // START LISTENING FOR INCOMING CONNECTIONS
-bool start_listening(int socket_fd, int backlog, Logger &logger, const std::string owner)
+bool start_listening(int socket_fd, int backlog, Logger &logger, const std::string &owner)
 {
     if (listen(socket_fd, backlog) < 0)
     {
@@ -109,7 +109,7 @@ bool start_listening(int socket_fd, int backlog, Logger &logger, const std::stri
 }
 
 // ACCEPT AN INCOMING CLIENT
-AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Logger &logger, const std::string owner, AcceptOperation accept_operation)
+AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Logger &logger, const std::string &owner)
 {
     socklen_t client_address_len = sizeof(client_address);
     int client_socket_fd = accept_operation(
@@ -142,18 +142,33 @@ AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Lo
             std::string("Accept failed | Reason: ") + strerror(error_code));
         return {AcceptStatus::FATAL_ERROR, -1};
     }
+    char client_ip[INET_ADDRSTRLEN];
+
+    if (inet_ntop(
+            AF_INET,
+            &client_address.sin_addr,
+            client_ip,
+            sizeof(client_ip)) == nullptr)
+    {
+        int error_code = errno;
+
+        logger.log(
+            LogLevel::ERROR,
+            owner,
+            std::string("Client IP conversion failed: ") + strerror(error_code));
+        std::strcpy(client_ip, "UNKNOWN");
+        // The connection was accepted successfully.
+        // Do not discard the client socket because logging failed.
+    }
+
     std::ostringstream oss;
     oss << "Accepted connection from "
-        << inet_ntoa(client_address.sin_addr)
+        << client_ip
         << ":"
-        << ntohs(client_address.sin_port)
-        << "\n";
-    logger.log(
-        LogLevel::INFO,
-        owner,
-        oss.str());
+        << ntohs(client_address.sin_port);
+
+    logger.log(LogLevel::INFO, owner, oss.str());
     return {AcceptStatus::SUCCESS, client_socket_fd};
-    ;
 }
 
 ssize_t receive_data(int socket_fd, char *buffer, std::size_t buffer_size)
@@ -161,7 +176,7 @@ ssize_t receive_data(int socket_fd, char *buffer, std::size_t buffer_size)
     return recv(socket_fd, buffer, buffer_size, 0);
 }
 
-bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &logger, const std::string owner)
+bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &logger, const std::string &owner)
 {
     std::size_t total_bytes_sent = 0;
     while (total_bytes_sent < data_size)
@@ -190,6 +205,14 @@ bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &lo
                     owner,
                     "Client " + std::to_string(socket_fd) + " : Broken Pipe | Reason: " + strerror(error_code));
             }
+            else if (error_code == ENOTCONN)
+            {
+                logger.log(
+                    LogLevel::WARN,
+                    owner,
+                    "Client " + std::to_string(socket_fd) +
+                        " : Socket is not connected | Reason: " + strerror(error_code));
+            }
             else
             {
                 logger.log(
@@ -213,7 +236,7 @@ bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &lo
     return true;
 }
 
-void handle_client(int client_socket_fd, const ServerConfig &config, Logger &logger, const std::string owner)
+void handle_client(int client_socket_fd, const ServerConfig &config, Logger &logger, const std::string &owner)
 {
     std::vector<char> buffer(config.buffer_size);
     while (true)
@@ -232,10 +255,27 @@ void handle_client(int client_socket_fd, const ServerConfig &config, Logger &log
 
             if (error_code == ECONNRESET)
             {
+
                 logger.log(
                     LogLevel::WARN,
                     owner,
                     "Client " + std::to_string(client_socket_fd) + " : Connection reset by peer | Reason: " + strerror(error_code));
+            }
+            else if (error_code == ENOTCONN)
+            {
+                logger.log(
+                    LogLevel::WARN,
+                    owner,
+                    "Client " + std::to_string(client_socket_fd) +
+                        " : Socket is not connected | Reason: " + strerror(error_code));
+            }
+            else if (error_code == ETIMEDOUT)
+            {
+                logger.log(
+                    LogLevel::WARN,
+                    owner,
+                    "Client " + std::to_string(client_socket_fd) +
+                        " : Socket Connection Timedout | Reason: " + strerror(error_code));
             }
             else
             {

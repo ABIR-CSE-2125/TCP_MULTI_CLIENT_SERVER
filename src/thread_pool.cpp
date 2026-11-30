@@ -98,7 +98,7 @@ void ThreadPool::worker_job()
 
             logger.log(
                 LogLevel::DEBUG, OWNER,
-                "Client processing finished (FD: " +
+                "Client Handling Finished (FD: " +
                     std::to_string(client_fd) + ")");
         }
         catch (const std::exception &e)
