@@ -109,7 +109,7 @@ bool start_listening(int socket_fd, int backlog, Logger &logger, const std::stri
 }
 
 // ACCEPT AN INCOMING CLIENT
-AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Logger &logger, const std::string &owner)
+AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Logger &logger, const std::string &owner, AcceptOperation accept_operation)
 {
     socklen_t client_address_len = sizeof(client_address);
     int client_socket_fd = accept_operation(
@@ -166,8 +166,10 @@ AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Lo
         << client_ip
         << ":"
         << ntohs(client_address.sin_port);
-
-    logger.log(LogLevel::INFO, owner, oss.str());
+    logger.log(
+        LogLevel::INFO,
+        owner,
+        oss.str());
     return {AcceptStatus::SUCCESS, client_socket_fd};
 }
 
