@@ -205,6 +205,14 @@ bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &lo
                     owner,
                     "Client " + std::to_string(socket_fd) + " : Broken Pipe | Reason: " + strerror(error_code));
             }
+            else if (error_code == ENOTCONN)
+            {
+                logger.log(
+                    LogLevel::WARN,
+                    owner,
+                    "Client " + std::to_string(socket_fd) +
+                        " : Socket is not connected | Reason: " + strerror(error_code));
+            }
             else
             {
                 logger.log(
@@ -247,10 +255,27 @@ void handle_client(int client_socket_fd, const ServerConfig &config, Logger &log
 
             if (error_code == ECONNRESET)
             {
+
                 logger.log(
                     LogLevel::WARN,
                     owner,
                     "Client " + std::to_string(client_socket_fd) + " : Connection reset by peer | Reason: " + strerror(error_code));
+            }
+            else if (error_code == ENOTCONN)
+            {
+                logger.log(
+                    LogLevel::WARN,
+                    owner,
+                    "Client " + std::to_string(client_socket_fd) +
+                        " : Socket is not connected | Reason: " + strerror(error_code));
+            }
+            else if (error_code == ETIMEDOUT)
+            {
+                logger.log(
+                    LogLevel::WARN,
+                    owner,
+                    "Client " + std::to_string(client_socket_fd) +
+                        " : Socket Connection Timedout | Reason: " + strerror(error_code));
             }
             else
             {
