@@ -2,6 +2,7 @@
 #include "config.hpp"
 #include "thread_pool.hpp"
 #include "unique_socket.hpp"
+#include "logger.hpp"
 //=======================================================
 #include <netinet/in.h>
 #include <iostream>
@@ -11,6 +12,7 @@
 #include <signal.h>
 #include <utility>
 
+constexpr const char *OWNER = "SERVER";
 volatile std::sig_atomic_t shutdown_requested = 0;
 
 void handle_shutdown_signal(int)
@@ -21,72 +23,81 @@ void handle_shutdown_signal(int)
 int main()
 {
 
+    // Load Config
     ServerConfig config;
-
     if (!load_config("config/server.conf", config))
     {
         std::cerr << "Failed to load server configuration. Exiting.\n";
         return 1;
     }
-
-    int socket_fd = create_socket();
-
+    // Instantiate Logger
+    Logger logger(config.log_level);
+    // Instantiate a new Socket Connection
+    int socket_fd = create_socket(logger, OWNER);
     if (socket_fd < 0)
         return 1;
-
     // BIND SOCKET
-    if (!bind_socket(socket_fd, config.server_ip, config.server_port))
+    if (!bind_socket(socket_fd, config.server_ip, config.server_port, logger, OWNER))
     {
         close(socket_fd);
         return 1;
     }
-
     // START LISTENING
-    if (!start_listening(socket_fd, config.listen_backlog))
+    if (!start_listening(socket_fd, config.listen_backlog, logger, OWNER))
     {
         close(socket_fd);
         return 1;
     }
-
+    // Create Signal Handler
     struct sigaction sa{};
     sa.sa_handler = handle_shutdown_signal;
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = 0;
-
+    // Registe Signals to Signal Handler
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
+    // Create The Thread pool
+    ThreadPool thread_pool(config.num_thread, config, logger);
+    // Start accpeting and handling Clients
+    bool server_running = true;
 
-    ThreadPool thread_pool(config.num_thread, config);
-
-    while (!shutdown_requested) //  For  keep Searching for connections
+    while (!shutdown_requested && server_running)
     {
-        // Accepting a connection (optional, for demonstration purposes)
         sockaddr_in client_address{};
 
-        int client_socket_fd = accept_client(
-            socket_fd,
-            client_address);
-        // Shutdown requested check
-        if (client_socket_fd < 0)
+        AcceptResult result = accept_client(
+            socket_fd, client_address, logger, OWNER);
+
+        switch (result.status)
         {
-            if (errno == EINTR)
+        case AcceptStatus::INTERRUPTED:
+            if (shutdown_requested)
+                server_running = false;
+            break;
+
+        case AcceptStatus::TRANSIENT_ERROR:
+            continue;
+
+        case AcceptStatus::FATAL_ERROR:
+            server_running = false;
+            break;
+
+        case AcceptStatus::SUCCESS:
+        {
+            UniqueSocket client_socket(result.client_socket_fd);
+
+            if (!thread_pool.enqueue_client(std::move(client_socket)))
             {
-                if (shutdown_requested)
-                    break;
-
-                continue;
+                logger.log(
+                    LogLevel::WARN,
+                    OWNER,
+                    "Failed to enqueue client");
             }
-            std::cerr << "Failed to accept client connection. Continuing...\n";
-            continue; // Continue to the next iteration to accept another connection
+            break;
         }
-
-        UniqueSocket client_socket(client_socket_fd);
-        if (!thread_pool.enqueue_client(std::move(client_socket)))
-        {
-            std::cerr << "Failed to enqueue client. Continuing...\n";
         }
     }
-    thread_pool.shutdown();
+    // thread_pool.shutdown();
     close(socket_fd);
     return 0;
 }
