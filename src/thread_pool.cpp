@@ -94,7 +94,7 @@ void ThreadPool::worker_job()
             // Worker starts handling client
             logger.log(
                 LogLevel::DEBUG, OWNER,
-                context + " | Worker started handling connection");
+                context + " | State=ACTIVE");
 
             // Handle client connection
             try
@@ -118,8 +118,8 @@ void ThreadPool::worker_job()
 
             // Handler completed
             logger.log(
-                LogLevel::DEBUG, OWNER,
-                context + " | Connection handler completed");
+                LogLevel::INFO, OWNER,
+                context + " | State=TERMINATED");
         }
         catch (const std::exception &e)
         {
@@ -218,7 +218,7 @@ bool ThreadPool::enqueue_client(ClientConnection client_conn)
     // Successfully queued
     logger.log(
         LogLevel::DEBUG, OWNER,
-        context + " | Connection added to pending queue");
+        context + " | State=QUEUED");
 
     condition.notify_one();
 

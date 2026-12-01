@@ -90,6 +90,12 @@ int main()
                 generate_connection_id(),
                 std::move(client_socket)};
                 
+            logger.log(
+                LogLevel::INFO, OWNER,
+                "Client : ID=" + client_conn.id +
+                    " | FD=" + std::to_string(client_conn.socket.get()) +
+                    " | State=ACCEPTED");
+
             if (!thread_pool.enqueue_client(std::move(client_conn)))
             {
                 logger.log(
