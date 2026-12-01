@@ -16,11 +16,6 @@ enum class AcceptStatus
     FATAL_ERROR
 };
 //====================================================
-using AcceptOperation = int (*)(
-    int,
-    struct sockaddr *,
-    socklen_t *);
-//====================================================
 struct AcceptResult
 {
     AcceptStatus status;
@@ -33,7 +28,7 @@ bool start_listening(int socket_fd, int backlog, Logger &logger, const std::stri
 
 // Client connection
 AcceptResult accept_client(int server_socket_fd,
-                           sockaddr_in &client_address, Logger &logger, const std::string &owner, AcceptOperation accept_operation);
+                           sockaddr_in &client_address, Logger &logger, const std::string &owner);
 
 // Receive data from a connected client.
 ssize_t receive_data(int socket_fd, char *buffer, std::size_t buffer_size);

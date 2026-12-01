@@ -96,16 +96,6 @@ void ThreadPool::worker_job(std::size_t worker_id)
             logger.log(
                 LogLevel::DEBUG, OWNER,
                 context + " | State=ACTIVE");
-
-            bool expected = true;
-
-            if (inject_worker_exception.compare_exchange_strong(expected, false))
-            {
-                throw std::runtime_error(
-                    "Injected exception for worker failure testing");
-            }
-            // Worker starts handling client
-
             // Handle client connection
             try
             {
