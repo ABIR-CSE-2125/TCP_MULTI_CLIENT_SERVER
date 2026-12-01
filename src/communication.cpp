@@ -198,14 +198,14 @@ bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &lo
                 logger.log(
                     LogLevel::WARN,
                     owner,
-                    "Client " + std::to_string(socket_fd) + " : Connection reset by peer | Reason: " + strerror(error_code));
+                    "Client " + std::to_string(socket_fd) + " | Send failed | Reason=Connection reset by peer (" + strerror(error_code) + ")");
             }
             else if (error_code == EPIPE)
             {
                 logger.log(
                     LogLevel::WARN,
                     owner,
-                    "Client " + std::to_string(socket_fd) + " : Broken Pipe | Reason: " + strerror(error_code));
+                    "Client " + std::to_string(socket_fd) + " | Send failed | Reason=Broken Pipe (" + strerror(error_code) + ")");
             }
             else if (error_code == ENOTCONN)
             {
@@ -213,14 +213,14 @@ bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &lo
                     LogLevel::WARN,
                     owner,
                     "Client " + std::to_string(socket_fd) +
-                        " : Socket is not connected | Reason: " + strerror(error_code));
+                        " | Send failed | Reason=Socket is not connected (" + strerror(error_code) + ")");
             }
             else
             {
                 logger.log(
                     LogLevel::ERROR,
                     owner,
-                    "Client " + std::to_string(socket_fd) + " : Data Transmission Failed | Reason: " + strerror(error_code));
+                    "Client " + std::to_string(socket_fd) + " | Send failed | Reason: " + strerror(error_code));
             }
             return false;
         }
@@ -230,7 +230,7 @@ bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &lo
             logger.log(
                 LogLevel::ERROR,
                 owner,
-                "Client " + std::to_string(socket_fd) + " : Send made no progress");
+                "Client " + std::to_string(socket_fd) + " | Send failed | Reason=Send returned zero bytes");
             return false;
         }
         total_bytes_sent += static_cast<std::size_t>(bytes_sent);
