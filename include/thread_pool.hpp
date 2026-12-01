@@ -11,6 +11,7 @@
 #include "config.hpp"
 #include "logger.hpp"
 #include "client_connection.hpp"
+#include <cstddef>
 
 class ThreadPool
 {
@@ -21,7 +22,7 @@ private:
     std::mutex queue_mutex;
     std::condition_variable condition;
     bool stopping = false;
-    void worker_job();
+    void worker_job(std::size_t worker_id);
     ServerConfig config; // Store the server configuration
     Logger &logger; // Logger Refference
     std::atomic<bool> inject_worker_exception{false};

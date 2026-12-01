@@ -19,13 +19,17 @@ namespace
 {
     std::string connection_context(const ConnectionID &id, int fd)
     {
-        return "Client : ID=" + id +
+        return "ID=" + id +
                " | FD=" + std::to_string(fd);
     }
+
 }
 
-void ThreadPool::worker_job()
+void ThreadPool::worker_job(std::size_t worker_id)
 {
+    const std::string worker_context =
+        "[WORKER_" + std::to_string(worker_id) + "] ";
+
     while (true)
     {
         try
@@ -48,8 +52,7 @@ void ThreadPool::worker_job()
             int client_fd = client_conn.socket.get();
             ConnectionID connection_id = client_conn.id;
 
-            const std::string context =
-                connection_context(connection_id, client_fd);
+            const std::string context = worker_context + connection_context(connection_id, client_fd);
 
             // Register client in active client set
             bool client_registered = false;
@@ -106,7 +109,7 @@ void ThreadPool::worker_job()
             // Handle client connection
             try
             {
-                handle_client(client_fd, config, logger, OWNER);
+                handle_client(client_fd, config, logger, OWNER,context);
             }
             catch (const std::exception &e)
             {
@@ -154,9 +157,9 @@ ThreadPool::ThreadPool(
     const ServerConfig &config_param,
     Logger &logger_param,
     bool test_worker_exception)
-    : config(config_param), 
-    logger(logger_param),
-    inject_worker_exception(test_worker_exception)
+    : config(config_param),
+      logger(logger_param),
+      inject_worker_exception(test_worker_exception)
 {
     if (num_threads < 1)
     {
@@ -168,7 +171,7 @@ ThreadPool::ThreadPool(
     {
         try
         {
-            workers.emplace_back(&ThreadPool::worker_job, this);
+            workers.emplace_back(&ThreadPool::worker_job,this,i);
         }
         catch (...)
         {

@@ -39,9 +39,9 @@ AcceptResult accept_client(int server_socket_fd,
 ssize_t receive_data(int socket_fd, char *buffer, std::size_t buffer_size);
 
 // Send all the supplied data, handling partial sends.
-bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &logger, const std::string &owner);
+bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &logger, const std::string &owner, const std::string &context);
 
 #endif
 
 // Handle client
-void handle_client(int client_socket_fd, const ServerConfig &config, Logger &logger, const std::string &owner);
+void handle_client(int client_socket_fd, const ServerConfig &config, Logger &logger, const std::string &owner, const std::string &context);
