@@ -9,4 +9,4 @@ echo "Building TCP Server..."
 make
 
 echo "Starting TCP Server..."
-./build/tcp_server.exe
+./build/tcp_server.exe "$@"
