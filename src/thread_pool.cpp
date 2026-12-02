@@ -205,6 +205,15 @@ bool ThreadPool::enqueue_client(ClientConnection client_conn)
         else
         {
             client_queue.push(std::move(client_conn));
+                client_queue.push(std::move(client_conn));
+
+                logger.log(
+                    LogLevel::DEBUG,
+                    OWNER,
+                    "Client queued | Pending clients=" +
+                        std::to_string(client_queue.size()) +
+                        " | Configured capacity=" +
+                        std::to_string(config.max_pending_clients));
         }
     }
 
