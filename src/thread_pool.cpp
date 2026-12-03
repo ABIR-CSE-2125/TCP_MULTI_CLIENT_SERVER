@@ -4,6 +4,7 @@
 #include "unique_socket.hpp"
 #include "logger.hpp"
 #include "active_client_guard.hpp"
+#include "client_connection.hpp"
 //===========================================================
 #include <stdexcept>
 #include <string>
@@ -14,15 +15,26 @@
 
 constexpr const char *OWNER = "THREAD_POOL";
 
-void ThreadPool::worker_job()
+namespace
 {
+    std::string connection_context(const ConnectionID &id, int fd)
+    {
+        return "ID=" + id +
+               " | FD=" + std::to_string(fd);
+    }
+
+}
+
+void ThreadPool::worker_job(std::size_t worker_id)
+{
+    const std::string worker_context =
+        "[WORKER_" + std::to_string(worker_id) + "] ";
+
     while (true)
     {
         try
         {
             std::unique_lock<std::mutex> lock(queue_mutex);
-
-            bool client_registered = false;
 
             condition.wait(lock, [this]
                            { return stopping || !client_queue.empty(); });
@@ -32,12 +44,19 @@ void ThreadPool::worker_job()
                 return;
             }
 
-            UniqueSocket client_socket = std::move(client_queue.front());
+            ClientConnection client_conn =
+                std::move(client_queue.front());
+
             client_queue.pop();
 
-            int client_fd = client_socket.get();
+            int client_fd = client_conn.socket.get();
+            ConnectionID connection_id = client_conn.id;
+
+            const std::string context = worker_context + connection_context(connection_id, client_fd);
 
             // Register client in active client set
+            bool client_registered = false;
+
             try
             {
                 auto result = active_clients.insert(client_fd);
@@ -45,23 +64,27 @@ void ThreadPool::worker_job()
             }
             catch (const std::exception &e)
             {
+                // Active client registration failed
                 logger.log(
-                    LogLevel::WARN, OWNER,
-                    std::string("Active client registration failed: ") + e.what());
+                    LogLevel::ERROR, OWNER,
+                    context + " | Active client registration failed | Reason=" + e.what());
             }
             catch (...)
             {
+                // Unknown registration failure
                 logger.log(
-                    LogLevel::WARN, OWNER,
-                    "Active client registration failed: Unknown error");
+                    LogLevel::ERROR, OWNER,
+                    context + " | Active client registration failed | Reason=Unknown error");
             }
 
             if (!client_registered)
             {
+                lock.unlock();
+
+                // Client registration rejected
                 logger.log(
                     LogLevel::WARN, OWNER,
-                    "Client registration failed. Skipping client (FD: " +
-                        std::to_string(client_fd) + ")");
+                    context + " | Connection rejected | Reason=Active client registration failed");
 
                 continue;
             }
@@ -70,49 +93,50 @@ void ThreadPool::worker_job()
                 queue_mutex, active_clients, client_fd);
 
             lock.unlock();
-
             logger.log(
                 LogLevel::DEBUG, OWNER,
-                "Client assigned to worker (FD: " +
-                    std::to_string(client_fd) + ")");
-
+                context + " | State=ACTIVE");
             // Handle client connection
             try
             {
-                handle_client(client_fd, config, logger, OWNER);
+                handle_client(client_fd, config, logger, OWNER,context);
             }
             catch (const std::exception &e)
             {
+                // Connection handling exception
                 logger.log(
                     LogLevel::WARN, OWNER,
-                    std::string("Client handling failed (FD: ") +
-                        std::to_string(client_fd) + "): " + e.what());
+                    context + " | Connection handling failed | Reason=" + e.what());
             }
             catch (...)
             {
+                // Unknown connection handling exception
                 logger.log(
                     LogLevel::WARN, OWNER,
-                    "Client handling failed with unknown error (FD: " +
-                        std::to_string(client_fd) + ")");
+                    context + " | Connection handling failed | Reason=Unknown error");
             }
 
+            // Handler completed
             logger.log(
-                LogLevel::DEBUG, OWNER,
-                "Client Handling Finished (FD: " +
-                    std::to_string(client_fd) + ")");
+                LogLevel::INFO, OWNER,
+                context + " | State=TERMINATED");
         }
         catch (const std::exception &e)
         {
+            // Unexpected worker exception
             logger.log(
                 LogLevel::ERROR, OWNER,
-                std::string("Unexpected worker thread error: ") + e.what());
+                std::string("ThreadPool | Unexpected worker thread error | Reason=") + e.what());
+
             return;
         }
         catch (...)
         {
+            // Unknown worker exception
             logger.log(
                 LogLevel::ERROR, OWNER,
-                "Unknown error occurred in worker thread");
+                "ThreadPool | Unexpected worker thread error | Reason=Unknown error");
+
             return;
         }
     }
@@ -121,8 +145,11 @@ void ThreadPool::worker_job()
 ThreadPool::ThreadPool(
     std::size_t num_threads,
     const ServerConfig &config_param,
-    Logger &logger_param)
-    : config(config_param), logger(logger_param)
+    Logger &logger_param,
+    bool test_worker_exception)
+    : config(config_param),
+      logger(logger_param),
+      inject_worker_exception(test_worker_exception)
 {
     if (num_threads < 1)
     {
@@ -134,7 +161,7 @@ ThreadPool::ThreadPool(
     {
         try
         {
-            workers.emplace_back(&ThreadPool::worker_job, this);
+            workers.emplace_back(&ThreadPool::worker_job,this,i);
         }
         catch (...)
         {
@@ -158,32 +185,92 @@ ThreadPool::ThreadPool(
     }
 }
 
-bool ThreadPool::enqueue_client(UniqueSocket client_socket)
+bool ThreadPool::enqueue_client(ClientConnection client_conn)
 {
-    int client_fd = client_socket.get();
+    bool queue_full = false;
+    bool pool_stopping = false;
+    int client_fd = client_conn.socket.get();
+    ConnectionID connection_id = client_conn.id;
+
+    const std::string context =
+        connection_context(connection_id, client_fd);
 
     {
         std::lock_guard<std::mutex> lock(queue_mutex);
 
         if (stopping)
         {
-            logger.log(
-                LogLevel::WARN, OWNER,
-                "Client rejected because thread pool is stopping (FD: " +
-                    std::to_string(client_fd) + ")");
-
-            return false;
+            pool_stopping = true;
         }
-
-        client_queue.push(std::move(client_socket));
+        else if (client_queue.size() >= config.max_pending_clients)
+        {
+            queue_full = true;
+        }
+        else
+        {
+            client_queue.push(std::move(client_conn));
+                logger.log(
+                    LogLevel::DEBUG,
+                    OWNER,
+                    "Client queued | Pending clients=" +
+                        std::to_string(client_queue.size()) +
+                        " | Configured capacity=" +
+                        std::to_string(config.max_pending_clients));
+        }
     }
 
+    if (pool_stopping)
+    {
+        const char response = 0x02;
+
+        send_all(
+            client_fd,
+            &response,
+            sizeof(response),
+            logger,
+            OWNER,
+            context);
+
+        logger.log(
+            LogLevel::WARN,
+            OWNER,
+            context + " | Connection rejected | Reason=Thread pool is stopping");
+
+        return false;
+    }
+    if (queue_full)
+    {
+        const char response = 0x01;
+
+        send_all(
+            client_fd,
+            &response,
+            sizeof(response),
+            logger,
+            OWNER,
+            context);
+
+        logger.log(
+            LogLevel::WARN,
+            OWNER,
+            context + " | Connection rejected | Reason=Pending queue full");
+
+        return false;
+    }
+    condition.notify_one();
+    const char response = 0x00;
+    send_all(
+        client_fd,
+        &response,
+        sizeof(response),
+        logger,
+        OWNER,
+        context);
+    // Successfully queued
     logger.log(
         LogLevel::DEBUG, OWNER,
-        "Client added to pending queue (FD: " +
-            std::to_string(client_fd) + ")");
+        context + " | State=QUEUED");
 
-    condition.notify_one();
 
     return true;
 }

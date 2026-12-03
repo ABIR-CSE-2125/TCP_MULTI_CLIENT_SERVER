@@ -67,3 +67,5 @@ Testing/
 .cache/
 
 .vscode/
+
+tests/__pycache__/*

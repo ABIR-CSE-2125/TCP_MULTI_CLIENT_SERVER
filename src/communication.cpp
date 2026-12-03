@@ -166,8 +166,10 @@ AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Lo
         << client_ip
         << ":"
         << ntohs(client_address.sin_port);
-
-    logger.log(LogLevel::INFO, owner, oss.str());
+    logger.log(
+        LogLevel::INFO,
+        owner,
+        oss.str());
     return {AcceptStatus::SUCCESS, client_socket_fd};
 }
 
@@ -176,7 +178,7 @@ ssize_t receive_data(int socket_fd, char *buffer, std::size_t buffer_size)
     return recv(socket_fd, buffer, buffer_size, 0);
 }
 
-bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &logger, const std::string &owner)
+bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &logger, const std::string &owner,const std::string &context)
 {
     std::size_t total_bytes_sent = 0;
     while (total_bytes_sent < data_size)
@@ -196,29 +198,28 @@ bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &lo
                 logger.log(
                     LogLevel::WARN,
                     owner,
-                    "Client " + std::to_string(socket_fd) + " : Connection reset by peer | Reason: " + strerror(error_code));
+                    context + " | Send failed | Reason=Connection reset by peer (" + strerror(error_code) + ")");
             }
             else if (error_code == EPIPE)
             {
                 logger.log(
                     LogLevel::WARN,
                     owner,
-                    "Client " + std::to_string(socket_fd) + " : Broken Pipe | Reason: " + strerror(error_code));
+                    context + " | Send failed | Reason=Broken Pipe (" + strerror(error_code) + ")");
             }
             else if (error_code == ENOTCONN)
             {
                 logger.log(
                     LogLevel::WARN,
                     owner,
-                    "Client " + std::to_string(socket_fd) +
-                        " : Socket is not connected | Reason: " + strerror(error_code));
+                    context + " | Send failed | Reason=Socket is not connected (" + strerror(error_code) + ")");
             }
             else
             {
                 logger.log(
                     LogLevel::ERROR,
                     owner,
-                    "Client " + std::to_string(socket_fd) + " : Data Transmission Failed | Reason: " + strerror(error_code));
+                    context + " | Send failed | Reason: " + strerror(error_code));
             }
             return false;
         }
@@ -228,7 +229,7 @@ bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &lo
             logger.log(
                 LogLevel::ERROR,
                 owner,
-                "Client " + std::to_string(socket_fd) + " : Send made no progress");
+                context + " | Send failed | Reason=Send returned zero bytes");
             return false;
         }
         total_bytes_sent += static_cast<std::size_t>(bytes_sent);
@@ -236,7 +237,7 @@ bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &lo
     return true;
 }
 
-void handle_client(int client_socket_fd, const ServerConfig &config, Logger &logger, const std::string &owner)
+void handle_client(int client_socket_fd, const ServerConfig &config, Logger &logger, const std::string &owner, const std::string &context)
 {
     std::vector<char> buffer(config.buffer_size);
     while (true)
@@ -259,49 +260,48 @@ void handle_client(int client_socket_fd, const ServerConfig &config, Logger &log
                 logger.log(
                     LogLevel::WARN,
                     owner,
-                    "Client " + std::to_string(client_socket_fd) + " : Connection reset by peer | Reason: " + strerror(error_code));
+                    context +  " | Connection reset by peer | Reason: " + strerror(error_code));
             }
             else if (error_code == ENOTCONN)
             {
                 logger.log(
                     LogLevel::WARN,
                     owner,
-                    "Client " + std::to_string(client_socket_fd) +
-                        " : Socket is not connected | Reason: " + strerror(error_code));
+                    context +
+                        " | Socket is not connected | Reason: " + strerror(error_code));
             }
             else if (error_code == ETIMEDOUT)
             {
                 logger.log(
                     LogLevel::WARN,
                     owner,
-                    "Client " + std::to_string(client_socket_fd) +
-                        " : Socket Connection Timedout | Reason: " + strerror(error_code));
+                    context +
+                        " | Socket Connection Timedout | Reason: " + strerror(error_code));
             }
             else
             {
                 logger.log(
                     LogLevel::ERROR,
                     owner,
-                    "Client " + std::to_string(client_socket_fd) + " : Data Receiving Failed | Reason: " + strerror(error_code));
+                    context + " | Data Receiving Failed | Reason: " + strerror(error_code));
             }
             break;
         }
         else if (bytes_received == 0)
         {
-            logger.log(LogLevel::INFO, owner, "Client (FD: " + std::to_string(client_socket_fd) +")"+ " : Connection Closed");
+            logger.log(LogLevel::INFO, owner, context + " | Connection Closed");
             break;
         }
-        std::ostringstream oss;
-        oss << "From Client : " << client_socket_fd << " Received: " << bytes_received << " bytes";
-        logger.log(LogLevel::DEBUG, owner, oss.str());
+        logger.log(LogLevel::DEBUG, owner, 
+                                context + " | Data Received | Size: " + std::to_string(bytes_received) + " bytes");
         if (!send_all(
                 client_socket_fd,
                 buffer.data(),
                 static_cast<std::size_t>(bytes_received),
-                logger, owner))
+                logger, owner,context))
         {
             break;
         }
-        logger.log(LogLevel::DEBUG, owner, "Echo sent successfully to client | (FD: " + std::to_string(client_socket_fd) + ")");
+        logger.log(LogLevel::DEBUG, owner, context + " | Echo sent successfully to client");
     }
 }
