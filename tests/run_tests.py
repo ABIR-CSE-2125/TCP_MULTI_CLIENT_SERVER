@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TEST_DIR = Path(__file__).resolve().parent
-EXECUTABLE = ROOT / "build" / "tcp_server.exe"
+EXECUTABLE = ROOT / "build" / "tcp_validation.exe"
 CONFIG_FILE = ROOT / "config" / "server.conf"
 LOG_ROOT = ROOT / "logs" / "test_runs"
 REPORT_ROOT = ROOT / "reports"

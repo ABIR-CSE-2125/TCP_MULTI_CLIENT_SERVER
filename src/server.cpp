@@ -17,55 +17,14 @@
 constexpr const char *OWNER = "SERVER";
 volatile std::sig_atomic_t shutdown_requested = 0;
 
-int simulated_accept_abort_conn(int server_fd, sockaddr *address, socklen_t *address_len)
-{
-    static bool error_injected = false;
-
-    if (!error_injected)
-    {
-        error_injected = true;
-        errno = ECONNABORTED;
-        return -1;
-    }
-
-    return ::accept(server_fd, address, address_len);
-}
-
-int simulated_accept_fatal_error(int server_fd, sockaddr *address, socklen_t *address_len){
-    static bool error_injected = false;
-
-    if (!error_injected)
-    {
-        error_injected = true;
-        errno = EBADF;
-        return -1;
-    }
-
-    return ::accept(server_fd, address, address_len);
-}
-
     void handle_shutdown_signal(int)
 {
     shutdown_requested = 1;
 }
 
-int main(int argc, char *argv[])
+int main()
 {
-    AcceptOperation accept_operation = &accept;
-    bool test_worker_exception = false;
     int exit_status = 0;
-
-    if (argc == 2 && std::string(argv[1]) == "--test-accept-econnaborted")
-    {
-        accept_operation = &simulated_accept_abort_conn;
-    }else if (argc ==2 && std::string(argv[1]) == "--test-worker-failure")
-    {
-        test_worker_exception = true;
-    }
-    else if (argc == 2 && std::string(argv[1]) == "--test-accept-fatal")
-    {
-        accept_operation = &simulated_accept_fatal_error;
-    }
 
     // Load Config
     ServerConfig config;
@@ -101,12 +60,7 @@ int main(int argc, char *argv[])
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
     // Create The Thread pool
-    logger.log(
-        LogLevel::INFO,
-        OWNER,
-        std::string("Worker exception injection: ") +
-            (test_worker_exception ? "ENABLED" : "DISABLED"));
-    ThreadPool thread_pool(config.num_thread, config, logger, test_worker_exception);
+    ThreadPool thread_pool(config.num_thread, config, logger);
     // Start accpeting and handling Clients
     bool server_running = true;
 
@@ -115,7 +69,7 @@ int main(int argc, char *argv[])
         sockaddr_in client_address{};
 
         AcceptResult result = accept_client(
-            socket_fd, client_address, logger, OWNER, accept_operation);
+            socket_fd, client_address, logger, OWNER, &accept);
 
         switch (result.status)
         {
