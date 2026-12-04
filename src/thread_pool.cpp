@@ -96,16 +96,6 @@ void ThreadPool::worker_job(std::size_t worker_id)
             logger.log(
                 LogLevel::DEBUG, OWNER,
                 context + " | State=ACTIVE");
-
-            bool expected = true;
-
-            if (inject_worker_exception.compare_exchange_strong(expected, false))
-            {
-                throw std::runtime_error(
-                    "Injected exception for worker failure testing");
-            }
-            // Worker starts handling client
-
             // Handle client connection
             try
             {
@@ -197,43 +187,90 @@ ThreadPool::ThreadPool(
 
 bool ThreadPool::enqueue_client(ClientConnection client_conn)
 {
+    bool queue_full = false;
+    bool pool_stopping = false;
     int client_fd = client_conn.socket.get();
     ConnectionID connection_id = client_conn.id;
 
     const std::string context =
         connection_context(connection_id, client_fd);
 
-    bool rejected = false;
-
     {
         std::lock_guard<std::mutex> lock(queue_mutex);
 
         if (stopping)
         {
-            rejected = true;
+            pool_stopping = true;
+        }
+        else if (client_queue.size() >= config.max_pending_clients)
+        {
+            queue_full = true;
         }
         else
         {
             client_queue.push(std::move(client_conn));
+                logger.log(
+                    LogLevel::DEBUG,
+                    OWNER,
+                    "Client queued | Pending clients=" +
+                        std::to_string(client_queue.size()) +
+                        " | Configured capacity=" +
+                        std::to_string(config.max_pending_clients));
         }
     }
 
-    if (rejected)
+    if (pool_stopping)
     {
-        // Pool is stopping
+        const char response = 0x02;
+
+        send_all(
+            client_fd,
+            &response,
+            sizeof(response),
+            logger,
+            OWNER,
+            context);
+
         logger.log(
-            LogLevel::WARN, OWNER,
+            LogLevel::WARN,
+            OWNER,
             context + " | Connection rejected | Reason=Thread pool is stopping");
 
         return false;
     }
+    if (queue_full)
+    {
+        const char response = 0x01;
 
+        send_all(
+            client_fd,
+            &response,
+            sizeof(response),
+            logger,
+            OWNER,
+            context);
+
+        logger.log(
+            LogLevel::WARN,
+            OWNER,
+            context + " | Connection rejected | Reason=Pending queue full");
+
+        return false;
+    }
+    condition.notify_one();
+    const char response = 0x00;
+    send_all(
+        client_fd,
+        &response,
+        sizeof(response),
+        logger,
+        OWNER,
+        context);
     // Successfully queued
     logger.log(
         LogLevel::DEBUG, OWNER,
         context + " | State=QUEUED");
 
-    condition.notify_one();
 
     return true;
 }

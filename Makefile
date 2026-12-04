@@ -4,6 +4,7 @@ CXX = g++
 CXXFLAGS = -std=c++17 -Wall -Wextra -Wpedantic -pthread -Iinclude
 
 TARGET = build/tcp_server.exe
+CONFIG = config/server.conf
 
 SOURCES = src/server.cpp src/communication.cpp src/config.cpp src/thread_pool.cpp src/unique_socket.cpp src/active_client_guard.cpp src/logger.cpp src/client_connection.cpp
 
@@ -14,7 +15,7 @@ DEPS = $(OBJECTS:.o=.d)
 
 all: $(TARGET)
 
-$(TARGET): $(OBJECTS)
+$(TARGET): $(OBJECTS) $(CONFIG)
 	$(CXX) $(OBJECTS) -o $@
 
 build/%.o: src/%.cpp

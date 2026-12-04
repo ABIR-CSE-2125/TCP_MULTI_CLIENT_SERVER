@@ -10,6 +10,7 @@ struct ServerConfig
     int buffer_size;
     int num_thread;
     LogLevel log_level;
+    std::size_t max_pending_clients;
 };
 
 bool load_config(const std::string &file_path, ServerConfig &config);

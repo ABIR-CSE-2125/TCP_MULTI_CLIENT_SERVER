@@ -13,60 +13,19 @@
 #include <signal.h>
 #include <utility>
 #include <atomic>
+#include <unistd.h>
 
 constexpr const char *OWNER = "SERVER";
 volatile std::sig_atomic_t shutdown_requested = 0;
 
-int simulated_accept_abort_conn(int server_fd, sockaddr *address, socklen_t *address_len)
-{
-    static bool error_injected = false;
-
-    if (!error_injected)
-    {
-        error_injected = true;
-        errno = ECONNABORTED;
-        return -1;
-    }
-
-    return ::accept(server_fd, address, address_len);
-}
-
-int simulated_accept_fatal_error(int server_fd, sockaddr *address, socklen_t *address_len){
-    static bool error_injected = false;
-
-    if (!error_injected)
-    {
-        error_injected = true;
-        errno = EBADF;
-        return -1;
-    }
-
-    return ::accept(server_fd, address, address_len);
-}
-
-    void handle_shutdown_signal(int)
+void handle_shutdown_signal(int)
 {
     shutdown_requested = 1;
 }
 
-int main(int argc, char *argv[])
+int main()
 {
-    AcceptOperation accept_operation = &accept;
-    bool test_worker_exception = false;
     int exit_status = 0;
-
-    if (argc == 2 && std::string(argv[1]) == "--test-accept-econnaborted")
-    {
-        accept_operation = &simulated_accept_abort_conn;
-    }else if (argc ==2 && std::string(argv[1]) == "--test-worker-failure")
-    {
-        test_worker_exception = true;
-    }
-    else if (argc == 2 && std::string(argv[1]) == "--test-accept-fatal")
-    {
-        accept_operation = &simulated_accept_fatal_error;
-    }
-
     // Load Config
     ServerConfig config;
     if (!load_config("config/server.conf", config))
@@ -100,13 +59,7 @@ int main(int argc, char *argv[])
     // Registe Signals to Signal Handler
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
-    // Create The Thread pool
-    logger.log(
-        LogLevel::INFO,
-        OWNER,
-        std::string("Worker exception injection: ") +
-            (test_worker_exception ? "ENABLED" : "DISABLED"));
-    ThreadPool thread_pool(config.num_thread, config, logger, test_worker_exception);
+    ThreadPool thread_pool(config.num_thread, config, logger);
     // Start accpeting and handling Clients
     bool server_running = true;
 
@@ -115,7 +68,7 @@ int main(int argc, char *argv[])
         sockaddr_in client_address{};
 
         AcceptResult result = accept_client(
-            socket_fd, client_address, logger, OWNER, accept_operation);
+            socket_fd, client_address, logger, OWNER);
 
         switch (result.status)
         {
@@ -134,23 +87,36 @@ int main(int argc, char *argv[])
 
         case AcceptStatus::SUCCESS:
         {
+            // throw std::runtime_error("Injected exception");
             UniqueSocket client_socket(result.client_socket_fd);
             ClientConnection client_conn{
                 generate_connection_id(),
                 std::move(client_socket)};
-                
+            std::string connection_context = "ID=" + client_conn.id +
+                                             " | FD=" + std::to_string(client_conn.socket.get());
             logger.log(
                 LogLevel::INFO, OWNER,
-                "Client : ID=" + client_conn.id +
+                "ID=" + client_conn.id +
                     " | FD=" + std::to_string(client_conn.socket.get()) +
                     " | State=ACCEPTED");
 
-            if (!thread_pool.enqueue_client(std::move(client_conn)))
+            try
+            {
+                if (!thread_pool.enqueue_client(std::move(client_conn)))
+                {
+                    logger.log(
+                        LogLevel::WARN,
+                        OWNER,
+                        connection_context + " | State=REJECTED");
+                }
+            }
+            catch (const std::exception &e)
             {
                 logger.log(
-                    LogLevel::WARN,
+                    LogLevel::ERROR,
                     OWNER,
-                    "Failed to enqueue client");
+                    connection_context +
+                        " | State=FAILED | Reason: " + std::string(e.what()));
             }
             break;
         }
