@@ -13,9 +13,9 @@
 #include <cstring>
 #include <sstream>
 
-int create_socket(Logger &logger, const std::string &owner)
+int create_socket(Logger &logger, const std::string &owner, SocketOperation socket_operation)
 {
-    int socket_fd = socket(AF_INET, SOCK_STREAM, 0);
+    int socket_fd = socket_operation(AF_INET, SOCK_STREAM, 0);
 
     if (socket_fd < 0)
     {
@@ -34,7 +34,7 @@ int create_socket(Logger &logger, const std::string &owner)
 }
 
 // BIND SOCKET TO AN IP ADDRESS AND PORT
-bool bind_socket(int socket_fd, const std::string &ip_address, int port, Logger &logger, const std::string &owner)
+bool bind_socket(int socket_fd, const std::string &ip_address, int port, Logger &logger, const std::string &owner, BindOperation bind_operation)
 {
     sockaddr_in server_address{};
 
@@ -67,9 +67,9 @@ bool bind_socket(int socket_fd, const std::string &ip_address, int port, Logger 
         return false;
     }
 
-    if (bind(socket_fd,
-             reinterpret_cast<sockaddr *>(&server_address),
-             sizeof(server_address)) < 0)
+    if (bind_operation(socket_fd,
+                       reinterpret_cast<const sockaddr *>(&server_address),
+                       sizeof(server_address)) < 0)
     {
         // perror("Bind failed");
         int error_code = errno;
@@ -87,9 +87,9 @@ bool bind_socket(int socket_fd, const std::string &ip_address, int port, Logger 
 }
 
 // START LISTENING FOR INCOMING CONNECTIONS
-bool start_listening(int socket_fd, int backlog, Logger &logger, const std::string &owner)
+bool start_listening(int socket_fd, int backlog, Logger &logger, const std::string &owner, ListenOperation listen_operation)
 {
-    if (listen(socket_fd, backlog) < 0)
+    if (listen_operation(socket_fd, backlog) < 0)
     {
         // perror("Listen failed");
         int error_code = errno;
@@ -109,10 +109,10 @@ bool start_listening(int socket_fd, int backlog, Logger &logger, const std::stri
 }
 
 // ACCEPT AN INCOMING CLIENT
-AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Logger &logger, const std::string &owner)
+AcceptResult accept_client(int server_socket_fd, sockaddr_in &client_address, Logger &logger, const std::string &owner, AcceptOperation accept_operation)
 {
     socklen_t client_address_len = sizeof(client_address);
-    int client_socket_fd = accept(
+    int client_socket_fd = accept_operation(
         server_socket_fd,
         reinterpret_cast<sockaddr *>(&client_address),
         &client_address_len);

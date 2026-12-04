@@ -69,5 +69,5 @@ Testing/
 .vscode/
 
 tests/__pycache__/
-reports/
-logs/
+reports/*
+logs/*
