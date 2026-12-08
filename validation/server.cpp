@@ -72,12 +72,7 @@ int main(int argc, char *argv[])
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
     // Create The Thread pool
-    logger.log(
-        LogLevel::INFO,
-        OWNER,
-        std::string("Worker exception injection: ") +
-            (dependencies.test_worker_exception ? "ENABLED" : "DISABLED"));
-    ThreadPool thread_pool(config.num_thread, config, logger, dependencies.test_worker_exception);
+    ThreadPool thread_pool(config.num_thread, config, logger, dependencies.fault_hook);
     // Start accpeting and handling Clients
     bool server_running = true;
 
