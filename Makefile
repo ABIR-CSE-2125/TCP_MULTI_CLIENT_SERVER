@@ -2,7 +2,7 @@
 .DEFAULT_GOAL := all
 
 CXX = g++
-CXXFLAGS = -std=c++17 -Wall -Wextra -Wpedantic -pthread -Iinclude
+CXXFLAGS = -std=c++17 -Wall -Wextra -Wpedantic -pthread -Iinclude -I.
 
 # Executables
 PRODUCTION_TARGET = build/tcp_server.exe
@@ -18,7 +18,7 @@ COMMON_SOURCES = \
 	src/logger.cpp \
 	src/client_connection.cpp
 
-VALIDATION_SCENARIO_SOURCES = validation/scenario/test_scenario.cpp validation/composition/validation_dependencies.cpp validation/operation/simulated_accept.cpp
+VALIDATION_SCENARIO_SOURCES = validation/scenario/test_scenario.cpp validation/composition/validation_dependencies.cpp validation/operation/simulated_accept.cpp validation/operation/worker_fault.cpp
 
 COMMON_OBJECTS = $(patsubst %.cpp,build/%.o,$(COMMON_SOURCES))
 VALIDATION_SCENARIO_OBJECTS = $(patsubst %.cpp,build/%.o,$(VALIDATION_SCENARIO_SOURCES))

@@ -54,6 +54,11 @@ void ThreadPool::worker_job(std::size_t worker_id)
 
             const std::string context = worker_context + connection_context(connection_id, client_fd);
 
+            if (fault_hook)
+            {
+                fault_hook(WorkerCheckpoint::AFTER_DEQUEUE);
+            }
+
             // Register client in active client set
             bool client_registered = false;
 
@@ -97,19 +102,16 @@ void ThreadPool::worker_job(std::size_t worker_id)
                 LogLevel::DEBUG, OWNER,
                 context + " | State=ACTIVE");
 
-            bool expected = true;
-
-            if (inject_worker_exception.compare_exchange_strong(expected, false))
+            if (fault_hook)
             {
-                throw std::runtime_error(
-                    "Injected exception for worker failure testing");
+                fault_hook(WorkerCheckpoint::AFTER_ACTIVE_REGISTRATION);
             }
             // Worker starts handling client
 
             // Handle client connection
             try
             {
-                handle_client(client_fd, config, logger, OWNER,context);
+                handle_client(client_fd, config, logger, OWNER, context);
             }
             catch (const std::exception &e)
             {
@@ -156,10 +158,11 @@ ThreadPool::ThreadPool(
     std::size_t num_threads,
     const ServerConfig &config_param,
     Logger &logger_param,
-    bool test_worker_exception)
+    WorkerFaultHook fault_hook_param,
+    const WorkerCheckpoint *fault_context_param)
     : config(config_param),
       logger(logger_param),
-      inject_worker_exception(test_worker_exception)
+      fault_hook(fault_hook_param)
 {
     if (num_threads < 1)
     {
@@ -171,7 +174,7 @@ ThreadPool::ThreadPool(
     {
         try
         {
-            workers.emplace_back(&ThreadPool::worker_job,this,i);
+            workers.emplace_back(&ThreadPool::worker_job, this, i);
         }
         catch (...)
         {

@@ -7,12 +7,18 @@
 #include <queue>
 #include <mutex>
 #include <condition_variable>
-#include <atomic>
 #include "config.hpp"
 #include "logger.hpp"
 #include "client_connection.hpp"
 #include <cstddef>
 
+enum class WorkerCheckpoint
+{
+    AFTER_DEQUEUE,
+    AFTER_ACTIVE_REGISTRATION
+};
+
+using WorkerFaultHook = void (*)(WorkerCheckpoint);
 class ThreadPool
 {
 private:
@@ -24,14 +30,13 @@ private:
     bool stopping = false;
     void worker_job(std::size_t worker_id);
     ServerConfig config; // Store the server configuration
-    Logger &logger; // Logger Refference
-    std::atomic<bool> inject_worker_exception{false};
+    Logger &logger;      // Logger Refference
+    WorkerFaultHook fault_hook;
 
 public:
-    ThreadPool(std::size_t num_threads, const ServerConfig &config_param, Logger &logger_param, bool test_worker_exception = false);
+    ThreadPool(std::size_t num_threads, const ServerConfig &config_param, Logger &logger_param, WorkerFaultHook fault_hook = nullptr);
     ~ThreadPool();
     bool enqueue_client(ClientConnection client_socket_fd);
     void shutdown();
 };
-
 #endif

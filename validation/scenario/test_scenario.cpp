@@ -17,8 +17,11 @@ std::optional<TestScenario> parse_test_scenario(int argc, char *argv[])
     if (argument == "--test-accept-fatal")
         return TestScenario::ACCEPT_FATAL_ERROR;
 
-    if (argument == "--test-worker-failure")
-        return TestScenario::WORKER_EXCEPTION;
+    if (argument == "--test-worker-failure=after-dequeue")
+        return TestScenario::WORKER_EXCEPTION_AFTER_DEQUEUE;
+
+    if (argument == "--test-worker-failure=after-active-registration")
+        return TestScenario::WORKER_EXCEPTION_AFTER_ACTIVE_REGISTRATION;
 
     return std::nullopt;
 }

@@ -4,9 +4,9 @@
 #include "unique_socket.hpp"
 #include "logger.hpp"
 #include "client_connection.hpp"
-#include "test_scenario.hpp"
-#include "simulated_accept.hpp"
-#include "validation_dependencies.hpp"
+#include "scenario/test_scenario.hpp"
+#include "operation/simulated_accept.hpp"
+#include "composition/validation_dependencies.hpp"
 
 #include <netinet/in.h>
 #include <sys/socket.h>

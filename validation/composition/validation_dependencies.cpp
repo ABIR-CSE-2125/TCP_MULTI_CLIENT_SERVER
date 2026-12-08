@@ -1,13 +1,13 @@
-#include "validation_dependencies.hpp"
-#include "test_scenario.hpp"
-#include "simulated_accept.hpp"
+#include "../composition/validation_dependencies.hpp"
+#include "../scenario/test_scenario.hpp"
+#include "../operation/simulated_accept.hpp"
+#include "../operation/worker_fault.hpp"
 #include <sys/socket.h>
 
     ValidationDependencies create_validation_dependencies(TestScenario scenario)
 {
     ValidationDependencies dependencies;
     dependencies.accept_operation = &accept;
-    dependencies.test_worker_exception = false;
 
     switch (scenario)
     {
@@ -19,8 +19,12 @@
         dependencies.accept_operation = &simulated_accept_fatal_error;
         break;
 
-    case TestScenario::WORKER_EXCEPTION:
-        dependencies.test_worker_exception = true;
+    case TestScenario::WORKER_EXCEPTION_AFTER_DEQUEUE:
+        dependencies.fault_hook = &worker_fault_after_dequeue;
+        break;
+
+    case TestScenario::WORKER_EXCEPTION_AFTER_ACTIVE_REGISTRATION:
+        dependencies.fault_hook = &worker_fault_after_active_registration;
         break;
 
     case TestScenario::NONE:
