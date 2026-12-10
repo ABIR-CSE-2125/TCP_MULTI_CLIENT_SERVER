@@ -26,6 +26,12 @@
     case TestScenario::WORKER_EXCEPTION_AFTER_ACTIVE_REGISTRATION:
         dependencies.fault_hook = &worker_fault_after_active_registration;
         break;
+    case TestScenario::WORKER_EXCEPTION_BEFORE_QUEUE_INSERTION:
+        dependencies.fault_hook = &worker_fault_before_queue_insertion;
+        break;
+    case TestScenario::WORKER_EXCEPTION_AFTER_QUEUE_INSERTION:
+        dependencies.fault_hook = &worker_fault_after_queue_insertion;
+        break;
 
     case TestScenario::NONE:
         break;

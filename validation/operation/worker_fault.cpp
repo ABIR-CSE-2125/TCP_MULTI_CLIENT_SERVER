@@ -19,3 +19,21 @@ void worker_fault_after_active_registration(WorkerCheckpoint checkpoint)
             "Injected exception after active client registration");
     }
 }
+void worker_fault_after_queue_insertion(WorkerCheckpoint checkpoint)
+{
+    if (checkpoint == WorkerCheckpoint::AFTER_QUEUE_INSERTION)
+    {
+        throw std::runtime_error(
+            "Injected exception after queue insertion");
+    }
+}
+
+void worker_fault_before_queue_insertion(WorkerCheckpoint checkpoint)
+{
+    if (checkpoint == WorkerCheckpoint::BEFORE_QUEUE_INSERTION)
+    {
+        throw std::runtime_error(
+            "Injected exception before queue insertion");
+    }
+}
+

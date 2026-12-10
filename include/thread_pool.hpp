@@ -15,7 +15,9 @@
 enum class WorkerCheckpoint
 {
     AFTER_DEQUEUE,
-    AFTER_ACTIVE_REGISTRATION
+    AFTER_ACTIVE_REGISTRATION,
+    BEFORE_QUEUE_INSERTION,
+    AFTER_QUEUE_INSERTION
 };
 
 using WorkerFaultHook = void (*)(WorkerCheckpoint);

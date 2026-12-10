@@ -219,9 +219,55 @@ bool ThreadPool::enqueue_client(ClientConnection client_conn)
         }
         else
         {
-            // AllocationFailure::fail_next_allocation = false;
-            client_queue.push(std::move(client_conn));
-            // throw std::runtime_error("Injected exception in enqueue_client");
+            AllocationFailure::fail_next_allocation = false;
+            bool inserted = false;
+            try
+            {
+                if (fault_hook)
+                fault_hook(WorkerCheckpoint::BEFORE_QUEUE_INSERTION);
+                
+                client_queue.push(std::move(client_conn));
+                inserted = true;
+                // throw std::runtime_error("Injected exception in enqueue_client");
+                if (fault_hook)
+                fault_hook(WorkerCheckpoint::AFTER_QUEUE_INSERTION);
+            }
+
+            catch (const std::exception &e)
+            {
+                if (!inserted)
+                {
+                    logger.log(
+                        LogLevel::ERROR,
+                        OWNER,
+                        context + " | Queue insertion failed | Reason=" + e.what());
+                        return false;
+                }
+                else
+                {
+                    logger.log(
+                        LogLevel::ERROR,
+                        OWNER,
+                        context + " | Post-insertion exception | Reason=" + e.what());
+                }
+            }catch (...)
+            {
+                if (!inserted)
+                {
+                    logger.log(
+                        LogLevel::ERROR,
+                        OWNER,
+                        context + " | Queue insertion failed | Reason=Unknown error");
+                        return false;
+                }
+                else
+                {
+                    logger.log(
+                        LogLevel::ERROR,
+                        OWNER,
+                        context + " | Post-insertion exception | Reason=Unknown error");
+                }
+            }
             logger.log(
                 LogLevel::DEBUG,
                 OWNER,
@@ -270,6 +316,7 @@ bool ThreadPool::enqueue_client(ClientConnection client_conn)
 
         return false;
     }
+
     condition.notify_one();
     const char response = 0x00;
     send_all(

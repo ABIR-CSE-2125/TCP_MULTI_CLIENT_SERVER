@@ -104,19 +104,37 @@ int main(int argc, char *argv[])
             ClientConnection client_conn{
                 generate_connection_id(),
                 std::move(client_socket)};
-
+            std::string connection_context = "ID=" + client_conn.id + " | FD=" + std::to_string(client_conn.socket.get());
             logger.log(
                 LogLevel::INFO, OWNER,
                 "Client : ID=" + client_conn.id +
                     " | FD=" + std::to_string(client_conn.socket.get()) +
                     " | State=ACCEPTED");
-
-            if (!thread_pool.enqueue_client(std::move(client_conn)))
+            try
+            {
+                if (!thread_pool.enqueue_client(std::move(client_conn)))
+                {
+                    logger.log(
+                        LogLevel::WARN,
+                        OWNER,
+                        connection_context + " | State=REJECTED");
+                }
+            }
+            catch (const std::exception &e)
             {
                 logger.log(
-                    LogLevel::WARN,
+                    LogLevel::ERROR,
                     OWNER,
-                    "Failed to enqueue client");
+                    connection_context +
+                        " | State=FAILED | Reason: " + std::string(e.what()));
+            }
+            catch (...)
+            {
+                logger.log(
+                    LogLevel::ERROR,
+                    OWNER,
+                    connection_context +
+                        " | State=FAILED | Reason: Unknown error");
             }
             break;
         }

@@ -35,6 +35,7 @@ def find_server_pid():
             if any(
                 os.path.basename(arg.decode(errors="ignore"))
                 == "tcp_validation.exe"
+                # == "tcp_server.exe"
                 for arg in arguments if arg
             ):
                 matches.append(int(entry))
