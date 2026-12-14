@@ -4,6 +4,7 @@
 #include "unique_socket.hpp"
 #include "logger.hpp"
 #include "client_connection.hpp"
+#include "production_client_queue.hpp"
 //=======================================================
 #include <netinet/in.h>
 #include <iostream>
@@ -13,7 +14,6 @@
 #include <signal.h>
 #include <utility>
 #include <atomic>
-#include <unistd.h>
 
 constexpr const char *OWNER = "SERVER";
 volatile std::sig_atomic_t shutdown_requested = 0;
@@ -26,6 +26,7 @@ void handle_shutdown_signal(int)
 int main()
 {
     int exit_status = 0;
+
     // Load Config
     ServerConfig config;
     if (!load_config("config/server.conf", config))
@@ -36,17 +37,17 @@ int main()
     // Instantiate Logger
     Logger logger(config.log_level);
     // Instantiate a new Socket Connection
-    int socket_fd = create_socket(logger, OWNER);
+    int socket_fd = create_socket(logger, OWNER, &socket);
     if (socket_fd < 0)
         return 1;
     // BIND SOCKET
-    if (!bind_socket(socket_fd, config.server_ip, config.server_port, logger, OWNER))
+    if (!bind_socket(socket_fd, config.server_ip, config.server_port, logger, OWNER, &bind))
     {
         close(socket_fd);
         return 1;
     }
     // START LISTENING
-    if (!start_listening(socket_fd, config.listen_backlog, logger, OWNER))
+    if (!start_listening(socket_fd, config.listen_backlog, logger, OWNER, &listen))
     {
         close(socket_fd);
         return 1;
@@ -59,7 +60,10 @@ int main()
     // Registe Signals to Signal Handler
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
-    ThreadPool thread_pool(config.num_thread, config, logger);
+    ProductionClientQueue client_queue;
+    // Create The Thread pool
+    ThreadPool thread_pool(config.num_thread, config, logger,
+                           client_queue);
     // Start accpeting and handling Clients
     bool server_running = true;
 
@@ -68,7 +72,7 @@ int main()
         sockaddr_in client_address{};
 
         AcceptResult result = accept_client(
-            socket_fd, client_address, logger, OWNER);
+            socket_fd, client_address, logger, OWNER, &accept);
 
         switch (result.status)
         {
@@ -87,19 +91,16 @@ int main()
 
         case AcceptStatus::SUCCESS:
         {
-            // throw std::runtime_error("Injected exception");
             UniqueSocket client_socket(result.client_socket_fd);
             ClientConnection client_conn{
                 generate_connection_id(),
                 std::move(client_socket)};
-            std::string connection_context = "ID=" + client_conn.id +
-                                             " | FD=" + std::to_string(client_conn.socket.get());
+            std::string connection_context = "ID=" + client_conn.id + " | FD=" + std::to_string(client_conn.socket.get());
             logger.log(
                 LogLevel::INFO, OWNER,
-                "ID=" + client_conn.id +
+                "Client : ID=" + client_conn.id +
                     " | FD=" + std::to_string(client_conn.socket.get()) +
                     " | State=ACCEPTED");
-
             try
             {
                 if (!thread_pool.enqueue_client(std::move(client_conn)))
@@ -117,6 +118,14 @@ int main()
                     OWNER,
                     connection_context +
                         " | State=FAILED | Reason: " + std::string(e.what()));
+            }
+            catch (...)
+            {
+                logger.log(
+                    LogLevel::ERROR,
+                    OWNER,
+                    connection_context +
+                        " | State=FAILED | Reason: Unknown error");
             }
             break;
         }

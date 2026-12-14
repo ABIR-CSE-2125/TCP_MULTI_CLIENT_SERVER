@@ -54,6 +54,11 @@ void ThreadPool::worker_job(std::size_t worker_id)
 
             const std::string context = worker_context + connection_context(connection_id, client_fd);
 
+            if (fault_hook)
+            {
+                fault_hook(WorkerCheckpoint::AFTER_DEQUEUE);
+            }
+
             // Register client in active client set
             bool client_registered = false;
 
@@ -96,10 +101,17 @@ void ThreadPool::worker_job(std::size_t worker_id)
             logger.log(
                 LogLevel::DEBUG, OWNER,
                 context + " | State=ACTIVE");
+
+            if (fault_hook)
+            {
+                fault_hook(WorkerCheckpoint::AFTER_ACTIVE_REGISTRATION);
+            }
+            // Worker starts handling client
+
             // Handle client connection
             try
             {
-                handle_client(client_fd, config, logger, OWNER,context);
+                handle_client(client_fd, config, logger, OWNER, context);
             }
             catch (const std::exception &e)
             {
@@ -146,10 +158,12 @@ ThreadPool::ThreadPool(
     std::size_t num_threads,
     const ServerConfig &config_param,
     Logger &logger_param,
-    bool test_worker_exception)
-    : config(config_param),
+    IClientQueue &client_queue,
+    WorkerFaultHook fault_hook_param)
+    : client_queue(client_queue),
+      config(config_param),
       logger(logger_param),
-      inject_worker_exception(test_worker_exception)
+      fault_hook(fault_hook_param)
 {
     if (num_threads < 1)
     {
@@ -161,7 +175,7 @@ ThreadPool::ThreadPool(
     {
         try
         {
-            workers.emplace_back(&ThreadPool::worker_job,this,i);
+            workers.emplace_back(&ThreadPool::worker_job, this, i);
         }
         catch (...)
         {
@@ -194,7 +208,6 @@ bool ThreadPool::enqueue_client(ClientConnection client_conn)
 
     const std::string context =
         connection_context(connection_id, client_fd);
-
     {
         std::lock_guard<std::mutex> lock(queue_mutex);
 
@@ -208,14 +221,62 @@ bool ThreadPool::enqueue_client(ClientConnection client_conn)
         }
         else
         {
-            client_queue.push(std::move(client_conn));
-                logger.log(
-                    LogLevel::DEBUG,
-                    OWNER,
-                    "Client queued | Pending clients=" +
-                        std::to_string(client_queue.size()) +
-                        " | Configured capacity=" +
-                        std::to_string(config.max_pending_clients));
+            bool inserted = false;
+            try
+            {
+                if (fault_hook)
+                    fault_hook(WorkerCheckpoint::BEFORE_QUEUE_INSERTION);
+
+                client_queue.push(std::move(client_conn));
+                inserted = true;
+                // throw std::runtime_error("Injected exception in enqueue_client");
+                if (fault_hook)
+                    fault_hook(WorkerCheckpoint::AFTER_QUEUE_INSERTION);
+            }
+
+            catch (const std::exception &e)
+            {
+                if (!inserted)
+                {
+                    logger.log(
+                        LogLevel::ERROR,
+                        OWNER,
+                        context + " | Queue insertion failed | Reason=" + e.what());
+                    return false;
+                }
+                else
+                {
+                    logger.log(
+                        LogLevel::ERROR,
+                        OWNER,
+                        context + " | Post-insertion exception | Reason=" + e.what());
+                }
+            }
+            catch (...)
+            {
+                if (!inserted)
+                {
+                    logger.log(
+                        LogLevel::ERROR,
+                        OWNER,
+                        context + " | Queue insertion failed | Reason=Unknown error");
+                    return false;
+                }
+                else
+                {
+                    logger.log(
+                        LogLevel::ERROR,
+                        OWNER,
+                        context + " | Post-insertion exception | Reason=Unknown error");
+                }
+            }
+            logger.log(
+                LogLevel::DEBUG,
+                OWNER,
+                "Client queued | Pending clients=" +
+                    std::to_string(client_queue.size()) +
+                    " | Configured capacity=" +
+                    std::to_string(config.max_pending_clients));
         }
     }
 
@@ -257,6 +318,7 @@ bool ThreadPool::enqueue_client(ClientConnection client_conn)
 
         return false;
     }
+
     condition.notify_one();
     const char response = 0x00;
     send_all(
@@ -270,7 +332,6 @@ bool ThreadPool::enqueue_client(ClientConnection client_conn)
     logger.log(
         LogLevel::DEBUG, OWNER,
         context + " | State=QUEUED");
-
 
     return true;
 }
