@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Build-free integration test runner for the TCP multi-client server.
 
-For every test case this runner:
-  1. Starts a fresh server process using the existing executable/config.
-  2. Captures server output and Python unittest output in that case's log.
-  3. Runs one unittest method.
-  4. Stops the server (or verifies the expected fatal exit).
-  5. Writes one CSV summary for the complete run.
+Each TestSpec gets a fresh server process. The runner waits for readiness,
+executes one unittest method (or verifies an expected fatal exit), stops the
+server, and waits 15 seconds before starting the next testcase.
 """
 
 import argparse
@@ -23,14 +20,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TEST_DIR = Path(__file__).resolve().parent
-EXECUTABLE = ROOT / "build" / "tcp_validation.exe"
-# EXECUTABLE = ROOT / "build" / "tcp_server.exe"
+PRODUCTION_EXECUTABLE = ROOT / "build" / "tcp_server.exe"
+VALIDATION_EXECUTABLE = ROOT / "build" / "tcp_validation.exe"
 CONFIG_FILE = ROOT / "config" / "server.conf"
 LOG_ROOT = ROOT / "logs" / "test_runs"
 REPORT_ROOT = ROOT / "reports"
+
 READY_MARKER = "Server is listening..."
 STARTUP_TIMEOUT = 12.0
 SHUTDOWN_TIMEOUT = 6.0
+INTER_TEST_DELAY = 3.0
 
 
 @dataclass(frozen=True)
@@ -39,28 +38,30 @@ class TestSpec:
     unittest_id: str | None
     purpose: str
     expected: str
+    executable: str = "validation"
     server_args: tuple[str, ...] = ()
     expects_fatal_exit: bool = False
 
 
 TESTS = [
+    # Production queue / normal server behaviour.
     TestSpec(
         "basic_echo",
         "tests.test_suite.TestBasicConnection.test_echo",
         "Verify a basic TCP client receives its original payload.",
-        "Server starts and returns the exact payload.",
+        "The server returns the exact payload.",
     ),
     TestSpec(
         "active_disconnect",
         "tests.test_suite.TestDisconnectHandling.test_active_client_disconnects_during_receive",
-        "Disconnect an active client and verify remaining workers and worker reuse.",
-        "Other clients and a replacement client receive correct echoes.",
+        "Disconnect an active client and verify worker reuse.",
+        "Remaining clients and a replacement client receive correct echoes.",
     ),
     TestSpec(
         "queued_disconnect",
         "tests.test_suite.TestDisconnectHandling.test_queued_client_disconnects_before_worker_assignment",
         "Disconnect a client while it is waiting in the thread-pool queue.",
-        "All live clients are served and the disconnected queued client is terminated cleanly.",
+        "Live queued clients are served and the disconnected client is cleaned up.",
     ),
     TestSpec(
         "connection_reset",
@@ -71,58 +72,106 @@ TESTS = [
     TestSpec(
         "broken_pipe_after_reset",
         "tests.test_suite.TestTcpErrors.test_server_send_after_client_reset",
-        "Send data and immediately reset the client before receiving the echo.",
+        "Reset the client immediately after sending data.",
         "The server survives the abrupt client reset.",
     ),
     TestSpec(
         "thread_pool_stress",
         "tests.test_suite.TestThreadPool.test_more_clients_than_workers",
-        "Serve more simultaneous clients than there are worker threads.",
-        "Every client receives its own uncorrupted echo.",
+        "Serve more simultaneous clients than there are workers.",
+        "Every accepted client receives its own uncorrupted echo.",
     ),
     TestSpec(
-        "worker_failure_recovery",
-        "tests.test_suite.TestThreadPool.test_worker_failure_and_remaining_workers_continue",
-        "Inject a worker failure and verify the failed client is disconnected while the pool continues serving.",
-        "The injected-failure client disconnects and subsequent clients receive correct echoes.",
-        server_args=("--test-worker-failure",),
+        "bounded_queue_overload",
+        "tests.test_suite.TestThreadPool.test_bounded_queue_rejects_excess_clients",
+        "Occupy all workers, fill the bounded queue, and exceed its capacity.",
+        "The first workers and queued clients are served; excess clients receive rejection byte 0x01.",
+    ),
+
+    # Validation-only fault injection. Every case gets a fresh validation server.
+    TestSpec(
+        "worker_failure_after_dequeue",
+        "tests.test_suite.TestWorkerFailure.test_failure_after_dequeue_disconnects_client",
+        "Inject an exception after a worker dequeues a client.",
+        "The affected client is disconnected and the server process does not crash.",
+        executable="validation",
+        server_args=("--test-worker-failure=after-dequeue",),
+    ),
+    TestSpec(
+        "worker_failure_after_active_registration",
+        "tests.test_suite.TestWorkerFailure.test_failure_after_active_registration_disconnects_client",
+        "Inject an exception after active-client registration.",
+        "The affected client is disconnected and active-client cleanup runs.",
+        executable="validation",
+        server_args=("--test-worker-failure=after-active-registration",),
+    ),
+    TestSpec(
+        "worker_failure_before_queue_insertion",
+        "tests.test_suite.TestWorkerFailure.test_failure_before_queue_insertion_rejects_client",
+        "Inject an exception before ownership transfers into the queue.",
+        "The client is rejected, and the server remains running.",
+        executable="validation",
+        server_args=("--test-worker-failure=before-queue-insertion",),
+    ),
+    TestSpec(
+        "worker_failure_after_queue_insertion",
+        "tests.test_suite.TestWorkerFailure.test_failure_after_queue_insertion_still_serves_client",
+        "Inject an exception after successful queue insertion.",
+        "The committed client remains queued and receives its echo.",
+        executable="validation",
+        server_args=("--test-worker-failure=after-queue-insertion",),
+    ),
+    TestSpec(
+        "queue_allocation_failure",
+        "tests.test_suite.TestQueueAllocationFailure.test_bad_alloc_rejects_one_client_and_preserves_resources",
+        "Trigger a real std::bad_alloc from the validation queue allocator.",
+        "The failed insertion is rejected, other clients are served, and FD/thread counts return to baseline.",
+        executable="validation",
+        server_args=("--test-worker-failure=queue-allocation-failure",),
     ),
     TestSpec(
         "accept_econnaborted_recovery",
         "tests.test_suite.TestAcceptErrors.test_server_continues_after_econnaborted",
-        "Inject ECONNABORTED in accept() and verify the server accepts a later client.",
-        "The server remains available and successfully echoes a subsequent connection.",
+        "Inject ECONNABORTED in accept() and verify a later connection succeeds.",
+        "The server remains available and echoes a subsequent connection.",
+        executable="validation",
         server_args=("--test-accept-econnaborted",),
     ),
     TestSpec(
         "accept_fatal_exit",
         None,
         "Inject a fatal accept error and verify the server exits unsuccessfully.",
-        "The server exits within the timeout with a non-zero exit status.",
+        "The validation server exits within the timeout with a non-zero status.",
+        executable="validation",
         server_args=("--test-accept-fatal",),
         expects_fatal_exit=True,
     ),
 ]
 
 
-def read_worker_count(config_path: Path) -> int:
+def read_config_integer(config_path: Path, key: str, default: int | None = None) -> int:
     if not config_path.is_file():
         raise FileNotFoundError(f"Server configuration not found: {config_path}")
 
     text = config_path.read_text(encoding="utf-8", errors="replace")
-    match = re.search(r"^\s*NUM_THREAD\s*=\s*(\d+)\s*(?:#.*)?$", text, re.MULTILINE | re.IGNORECASE)
+    match = re.search(
+        rf"^\s*{re.escape(key)}\s*=\s*(\d+)\s*(?:#.*)?$",
+        text,
+        re.MULTILINE | re.IGNORECASE,
+    )
     if not match:
-        raise ValueError(
-            f"Could not find NUM_THREAD=<positive integer> in {config_path}"
-        )
-    workers = int(match.group(1))
-    if workers < 1:
-        raise ValueError("NUM_THREAD must be at least 1")
-    return workers
+        if default is not None:
+            return default
+        raise ValueError(f"Could not find {key}=<positive integer> in {config_path}")
+
+    value = int(match.group(1))
+    if value < 1:
+        raise ValueError(f"{key} must be at least 1")
+    return value
 
 
 def make_run_directory() -> tuple[Path, str]:
-    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M")
+    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     LOG_ROOT.mkdir(parents=True, exist_ok=True)
     REPORT_ROOT.mkdir(parents=True, exist_ok=True)
 
@@ -133,8 +182,7 @@ def make_run_directory() -> tuple[Path, str]:
         suffix += 1
 
     candidate.mkdir(parents=True)
-    run_name = candidate.name
-    return candidate, run_name
+    return candidate, candidate.name
 
 
 def append_log(path: Path, message: str) -> None:
@@ -143,7 +191,31 @@ def append_log(path: Path, message: str) -> None:
         stream.flush()
 
 
-def wait_for_server_ready(process: subprocess.Popen, log_path: Path, timeout: float) -> tuple[bool, str]:
+def shutil_which(command: str) -> str | None:
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        candidate = Path(directory) / command
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def executable_for(spec: TestSpec) -> Path:
+    return VALIDATION_EXECUTABLE if spec.executable == "validation" else PRODUCTION_EXECUTABLE
+
+
+def server_command(spec: TestSpec) -> list[str]:
+    command = [str(executable_for(spec)), *spec.server_args]
+    stdbuf = shutil_which("stdbuf")
+    if stdbuf:
+        command = [stdbuf, "-oL", "-eL", *command]
+    return command
+
+
+def wait_for_server_ready(
+    process: subprocess.Popen,
+    log_path: Path,
+    timeout: float,
+) -> tuple[bool, str]:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process.poll() is not None:
@@ -180,26 +252,14 @@ def stop_server(process: subprocess.Popen, log_path: Path) -> str:
             return f"Server required SIGKILL (exit code {process.returncode})."
 
 
-def server_command(spec: TestSpec) -> list[str]:
-    command = [str(EXECUTABLE), *spec.server_args]
-    # stdbuf makes C/C++ log lines visible promptly when stdout is redirected.
-    stdbuf = shutil_which("stdbuf")
-    if stdbuf:
-        command = [stdbuf, "-oL", "-eL", *command]
-    return command
-
-
-def shutil_which(command: str) -> str | None:
-    # Avoid importing shutil in test modules; this small helper keeps runner deps clear.
-    for directory in os.environ.get("PATH", "").split(os.pathsep):
-        candidate = Path(directory) / command
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    return None
-
-
-def run_one(spec: TestSpec, run_dir: Path, worker_count: int) -> dict:
+def run_one(
+    spec: TestSpec,
+    run_dir: Path,
+    worker_count: int,
+    queue_capacity: int,
+) -> dict:
     log_path = run_dir / f"{spec.name}.log"
+    pid_path = run_dir / f"{spec.name}.server.pid"
     started_at = time.monotonic()
     start_clock = datetime.now().isoformat(timespec="seconds")
     status = "FAIL"
@@ -218,10 +278,16 @@ def run_one(spec: TestSpec, run_dir: Path, worker_count: int) -> dict:
         "TCP_TEST_HOST": "127.0.0.1",
         "TCP_TEST_PORT": "8080",
         "TCP_TEST_WORKER_COUNT": str(worker_count),
+        "TCP_TEST_QUEUE_CAPACITY": str(queue_capacity),
         "TCP_TEST_SERVER_LOG": str(log_path),
+        "TCP_TEST_SERVER_PID_FILE": str(pid_path),
     })
 
     try:
+        executable = executable_for(spec)
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise FileNotFoundError(f"Executable missing or not executable: {executable}")
+
         with log_path.open("a", encoding="utf-8", buffering=1) as server_output:
             server = subprocess.Popen(
                 server_command(spec),
@@ -231,37 +297,28 @@ def run_one(spec: TestSpec, run_dir: Path, worker_count: int) -> dict:
                 env=env,
             )
 
+        pid_path.write_text(str(server.pid), encoding="ascii")
+
         if spec.expects_fatal_exit:
             try:
                 exit_code = server.wait(timeout=STARTUP_TIMEOUT)
             except subprocess.TimeoutExpired:
                 actual = f"Server did not exit within {STARTUP_TIMEOUT:.1f} seconds."
-                remarks = stop_server(server, log_path)
             else:
                 if exit_code != 0:
                     status = "PASS"
                     actual = f"Server exited as expected with non-zero status {exit_code}."
                 else:
                     actual = "Server exited with status 0; a non-zero status was expected."
-            return {
-                "test_name": spec.name,
-                "purpose": spec.purpose,
-                "expected_result": spec.expected,
-                "actual_result": actual,
-                "status": status,
-                "duration_seconds": f"{time.monotonic() - started_at:.3f}",
-                "remarks": remarks,
-                "log_file": str(log_path.relative_to(ROOT)),
-            }
-
-        ready, ready_message = wait_for_server_ready(server, log_path, STARTUP_TIMEOUT)
-        append_log(log_path, f"===== RUNNER: {ready_message} =====")
-        if not ready:
-            actual = ready_message
-            remarks = "Test method was not run because the server failed to start."
         else:
-            append_log(log_path, "===== RUNNER: starting Python unittest =====")
-            with log_path.open("a", encoding="utf-8", buffering=1) as test_output:
+            ready, ready_message = wait_for_server_ready(server, log_path, STARTUP_TIMEOUT)
+            append_log(log_path, f"===== RUNNER: {ready_message} =====")
+
+            if not ready:
+                actual = ready_message
+                remarks = "Unittest was not run because the server failed to start."
+            else:
+                append_log(log_path, "===== RUNNER: starting Python unittest =====")
                 result = subprocess.run(
                     [sys.executable, "-m", "unittest", spec.unittest_id, "-v"],
                     cwd=ROOT,
@@ -272,30 +329,29 @@ def run_one(spec: TestSpec, run_dir: Path, worker_count: int) -> dict:
                     check=False,
                 )
 
-                # Append unittest output after server output is complete.
                 append_log(log_path, "===== PYTHON UNITTEST OUTPUT =====")
-
                 with log_path.open("a", encoding="utf-8") as test_output:
                     test_output.write(result.stdout or "")
-
                     if result.stdout and not result.stdout.endswith("\n"):
                         test_output.write("\n")
 
-            server_exit_during_test = server.poll()
-            if result.returncode == 0 and server_exit_during_test is None:
-                status = "PASS"
-                actual = "Python unittest passed; server remained running during the test."
-            elif result.returncode != 0:
-                actual = f"Python unittest failed with exit code {result.returncode}."
-            else:
-                actual = f"Server exited unexpectedly during test with code {server_exit_during_test}."
+                server_exit_during_test = server.poll()
+                if result.returncode == 0 and server_exit_during_test is None:
+                    status = "PASS"
+                    actual = "Python unittest passed; server remained running during the test."
+                elif result.returncode != 0:
+                    actual = f"Python unittest failed with exit code {result.returncode}."
+                else:
+                    actual = (
+                        "Server exited unexpectedly during test "
+                        f"with code {server_exit_during_test}."
+                    )
 
     except Exception as error:
         actual = f"Runner error: {type(error).__name__}: {error}"
+
     finally:
-        if server is not None and not spec.expects_fatal_exit:
-            remarks = stop_server(server, log_path)
-        elif server is not None and spec.expects_fatal_exit and server.poll() is None:
+        if server is not None:
             remarks = stop_server(server, log_path)
         append_log(log_path, f"===== RESULT: {status} =====")
         append_log(log_path, f"Actual: {actual}")
@@ -340,22 +396,30 @@ def main() -> int:
         help="Run tests whose names contain this substring (case-insensitive)",
     )
     parser.add_argument("--list", action="store_true", help="List test cases and exit")
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=INTER_TEST_DELAY,
+        help=f"Seconds to wait between testcases (default: {INTER_TEST_DELAY:g})",
+    )
     args = parser.parse_args()
+
+    if args.delay < 0:
+        parser.error("--delay cannot be negative")
 
     if args.list:
         for test in TESTS:
-            print(f"{test.name:30} {test.purpose}")
+            print(f"{test.name:42} [{test.executable}] {test.purpose}")
         return 0
 
-    if not EXECUTABLE.is_file():
-        print(f"ERROR: server executable not found: {EXECUTABLE}", file=sys.stderr)
-        return 2
-    if not os.access(EXECUTABLE, os.X_OK):
-        print(f"ERROR: server executable is not executable: {EXECUTABLE}", file=sys.stderr)
-        return 2
+    for executable in (PRODUCTION_EXECUTABLE, VALIDATION_EXECUTABLE):
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            print(f"ERROR: required executable missing or not executable: {executable}", file=sys.stderr)
+            return 2
 
     try:
-        worker_count = read_worker_count(CONFIG_FILE)
+        worker_count = read_config_integer(CONFIG_FILE, "NUM_THREAD")
+        queue_capacity = read_config_integer(CONFIG_FILE, "max_pending_clients", default=5)
     except Exception as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
@@ -368,18 +432,28 @@ def main() -> int:
             return 2
 
     run_dir, run_name = make_run_directory()
-    print(f"Using existing executable: {EXECUTABLE}")
-    print(f"Using configuration:      {CONFIG_FILE}")
-    print(f"Configured worker count:  {worker_count}")
-    print(f"Logs:                     {run_dir}")
+    print(f"Production executable: {PRODUCTION_EXECUTABLE}")
+    print(f"Validation executable: {VALIDATION_EXECUTABLE}")
+    print(f"Configuration:         {CONFIG_FILE}")
+    print(f"Workers:               {worker_count}")
+    print(f"Queue capacity:        {queue_capacity}")
+    print(f"Inter-test delay:      {args.delay:g} seconds")
+    print(f"Logs:                  {run_dir}")
     print()
 
     rows = []
     for index, spec in enumerate(selected, start=1):
         print(f"[{index}/{len(selected)}] {spec.name} ...", end=" ", flush=True)
-        row = run_one(spec, run_dir, worker_count)
+        row = run_one(spec, run_dir, worker_count, queue_capacity)
         rows.append(row)
         print(row["status"])
+
+        if index < len(selected):
+            print(
+                f"Waiting {args.delay:g} seconds before the next testcase...",
+                flush=True,
+            )
+            time.sleep(args.delay)
 
     report_path = write_csv_report(rows, run_name)
     passed = sum(row["status"] == "PASS" for row in rows)

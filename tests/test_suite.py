@@ -1,43 +1,85 @@
-"""Consolidated integration tests.
+"""Consolidated TCP server integration tests.
 
-These tests are intended to be launched by run_tests.py, which starts a fresh
-server process for each test case and supplies the server log path through the
-TCP_TEST_SERVER_LOG environment variable.
+The runner starts one fresh server process per unittest method and supplies
+TCP_TEST_SERVER_LOG and TCP_TEST_SERVER_PID_FILE through the environment.
 """
 
+from operator import index
 import os
 import socket
 import struct
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 HOST = os.environ.get("TCP_TEST_HOST", "127.0.0.1")
 PORT = int(os.environ.get("TCP_TEST_PORT", "8080"))
 WORKER_COUNT = int(os.environ.get("TCP_TEST_WORKER_COUNT", "3"))
+QUEUE_CAPACITY = int(os.environ.get("TCP_TEST_QUEUE_CAPACITY", "5"))
 SOCKET_TIMEOUT = 5
 SERVER_LOG = os.environ.get("TCP_TEST_SERVER_LOG")
+SERVER_PID_FILE = os.environ.get("TCP_TEST_SERVER_PID_FILE")
 
 
-def wait_for_log_count(needle, expected_count, timeout=8):
-    """Wait until the server log contains `needle` at least N times.\n"""
+def read_server_log():
     if not SERVER_LOG:
-        raise RuntimeError("TCP_TEST_SERVER_LOG was not provided by run_tests.py")
+        raise RuntimeError("TCP_TEST_SERVER_LOG was not provided by the runner")
+    try:
+        return Path(SERVER_LOG).read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
 
+
+def wait_for_log_count(needle, expected_count=1, timeout=8):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        try:
-            with open(SERVER_LOG, "r", encoding="utf-8", errors="replace") as log:
-                count = log.read().count(needle)
-            if count >= expected_count:
-                return
-        except FileNotFoundError:
-            pass
+        if read_server_log().count(needle) >= expected_count:
+            return
         time.sleep(0.05)
-
     raise AssertionError(
         f"Timed out waiting for {expected_count} occurrence(s) of {needle!r} "
         f"in server log {SERVER_LOG!r}"
+    )
+
+
+def server_pid():
+    if not SERVER_PID_FILE:
+        raise RuntimeError("TCP_TEST_SERVER_PID_FILE was not provided by the runner")
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        try:
+            return int(Path(SERVER_PID_FILE).read_text(encoding="ascii").strip())
+        except (FileNotFoundError, ValueError):
+            time.sleep(0.02)
+    raise AssertionError("Could not read server PID file")
+
+
+def proc_resource_counts():
+    """Return (open FD count, thread count) for the test server on Linux."""
+    pid = server_pid()
+    proc_root = Path("/proc") / str(pid)
+    if not proc_root.exists():
+        raise AssertionError(f"Server process {pid} disappeared during the test")
+    fd_count = len(list((proc_root / "fd").iterdir()))
+    thread_count = len(list((proc_root / "task").iterdir()))
+    return fd_count, thread_count
+
+
+def wait_for_resource_counts(expected, timeout=6):
+    deadline = time.monotonic() + timeout
+    last_seen = None
+    while time.monotonic() < deadline:
+        try:
+            last_seen = proc_resource_counts()
+        except FileNotFoundError:
+            raise AssertionError("Server exited while checking resource counts")
+        if last_seen == expected:
+            return
+        time.sleep(0.1)
+    raise AssertionError(
+        f"Resource counts did not return to baseline {expected}; last observed {last_seen}"
     )
 
 
@@ -69,15 +111,23 @@ class SocketTestCase(unittest.TestCase):
 
     def verify_echo(self, client, payload):
         client.sendall(payload)
+
+        status = self.receive_exactly(client, 1)
+        self.assertEqual(status, b"\x00", "Client was not accepted into the queue")
+
         response = self.receive_exactly(client, len(payload))
         self.assertEqual(response, payload)
+
+    def assert_connection_closed(self, client):
+        try:
+            response = client.recv(1)
+        except (ConnectionResetError, BrokenPipeError):
+            return
+        self.assertEqual(response, b"", "Expected the server to close the connection")
 
 
 class TestBasicConnection(SocketTestCase):
     def test_echo(self):
-        """A connected client receives exactly the bytes it sent.
-
-        """
         payload = b"Hello from the automated TCP integration test"
         with self.connect_client() as client:
             self.verify_echo(client, payload)
@@ -85,9 +135,6 @@ class TestBasicConnection(SocketTestCase):
 
 class TestDisconnectHandling(SocketTestCase):
     def test_active_client_disconnects_during_receive(self):
-        """An active peer can disconnect without affecting other workers.
-        
-        """
         clients = [self.connect_client() for _ in range(WORKER_COUNT)]
         wait_for_log_count("State=ACTIVE", WORKER_COUNT)
 
@@ -103,27 +150,18 @@ class TestDisconnectHandling(SocketTestCase):
         wait_for_log_count("State=TERMINATED", WORKER_COUNT + 1)
 
     def test_queued_client_disconnects_before_worker_assignment(self):
-        """A queued peer disconnect is cleaned up when a worker dequeues it.
-        
-        """
         client_count = WORKER_COUNT * 2
         clients = [self.connect_client() for _ in range(client_count)]
 
-        # Do not send data to the first group: their workers remain blocked in
-        # recv(), allowing the remaining connections to accumulate in the queue.
         wait_for_log_count("State=ACTIVE", WORKER_COUNT)
         wait_for_log_count("State=QUEUED", client_count - WORKER_COUNT)
 
-        # The final client is known to be queued because all workers are occupied.
         clients[-1].close()
 
-        # Release the active workers after verifying that they can still echo.
         for index in range(WORKER_COUNT):
             self.verify_echo(clients[index], f"ACTIVE_CLIENT_{index}".encode())
             clients[index].close()
 
-        # Process remaining live queued clients one at a time. Closing each
-        # connection releases its worker for the next queued connection.
         for index in range(WORKER_COUNT, client_count - 1):
             self.verify_echo(clients[index], f"QUEUED_CLIENT_{index}".encode())
             clients[index].close()
@@ -133,12 +171,8 @@ class TestDisconnectHandling(SocketTestCase):
 
 class TestTcpErrors(SocketTestCase):
     def test_client_reset_after_successful_echo(self):
-        """A client can reset its connection after normal communication.
-        
-        """
         client = self.connect_client()
-        payload = b"Testing abrupt client disconnection"
-        self.verify_echo(client, payload)
+        self.verify_echo(client, b"Testing abrupt client disconnection")
         client.setsockopt(
             socket.SOL_SOCKET,
             socket.SO_LINGER,
@@ -148,9 +182,6 @@ class TestTcpErrors(SocketTestCase):
         wait_for_log_count("State=TERMINATED", 1)
 
     def test_server_send_after_client_reset(self):
-        """The server survives a client reset immediately after sending data.
-        
-        """
         client = self.connect_client()
         client.setsockopt(
             socket.SOL_SOCKET,
@@ -164,9 +195,6 @@ class TestTcpErrors(SocketTestCase):
 
 class TestThreadPool(SocketTestCase):
     def test_more_clients_than_workers(self):
-        """All clients receive intact echoes when demand exceeds worker count.
-        
-        """
         client_count = max(10, WORKER_COUNT + 1)
         clients = [self.connect_client() for _ in range(client_count)]
         payloads = [
@@ -174,18 +202,33 @@ class TestThreadPool(SocketTestCase):
             for index in range(client_count)
         ]
 
-        # Send from every client before reading any response, creating queued work.
         for client, payload in zip(clients, payloads):
             client.sendall(payload)
 
         def receive_response(index):
-            response = self.receive_exactly(clients[index], len(payloads[index]))
-            if response != payloads[index]:
-                raise AssertionError(
-                    f"Client {index}: expected {payloads[index]!r}, got {response!r}"
+            status = self.receive_exactly(clients[index], 1)
+
+            if status == b"\x00":
+                response = self.receive_exactly(
+                    clients[index], len(payloads[index])
                 )
+
+                if response != payloads[index]:
+                    raise AssertionError(
+                        f"Client {index}: expected {payloads[index]!r}, got {response!r}"
+                    )
+
+            elif status == b"\x01":
+                # Queue-full rejection. No echo is expected.
+                pass
+
+            else:
+                raise AssertionError(
+                    f"Client {index}: unexpected status {status!r}"
+                )
+
             clients[index].close()
-            return True
+            return status
 
         with ThreadPoolExecutor(max_workers=client_count) as executor:
             results = list(executor.map(receive_response, range(client_count)))
@@ -193,37 +236,214 @@ class TestThreadPool(SocketTestCase):
         self.assertEqual(len(results), client_count)
         self.assertTrue(all(results))
 
-    def test_worker_failure_and_remaining_workers_continue(self):
-        """An injected worker failure closes its client; the pool keeps serving.
+    def test_bounded_queue_rejects_excess_clients(self):
+        total_clients = WORKER_COUNT + QUEUE_CAPACITY + 2
+        clients = [self.connect_client() for _ in range(total_clients)]
+
+        wait_for_log_count("State=ACTIVE", WORKER_COUNT)
+        wait_for_log_count("State=QUEUED", QUEUE_CAPACITY)
+        wait_for_log_count("State=REJECTED", 2)
+
+        active = clients[:WORKER_COUNT]
+        queued = clients[WORKER_COUNT:WORKER_COUNT + QUEUE_CAPACITY]
+        rejected = clients[WORKER_COUNT + QUEUE_CAPACITY:]
+
+        for index, client in enumerate(active):
+            client.sendall(f"ACTIVE_OVERLOAD_{index}".encode())
+
+        for index, client in enumerate(queued):
+            client.sendall(f"QUEUED_OVERLOAD_{index}".encode())
+
+        # Verify active clients.
+        for index, client in enumerate(active):
+            payload = f"ACTIVE_OVERLOAD_{index}".encode()
+
+            status = self.receive_exactly(client, 1)
+            self.assertEqual(status, b"\x00")
+
+            response = self.receive_exactly(client, len(payload))
+            self.assertEqual(response, payload)
+
+            client.close()
+
+        # Verify queued clients.
+        for index, client in enumerate(queued):
+            payload = f"QUEUED_OVERLOAD_{index}".encode()
+
+            status = self.receive_exactly(client, 1)
+            self.assertEqual(status, b"\x00")
+
+            response = self.receive_exactly(client, len(payload))
+            self.assertEqual(response, payload)
+
+            client.close()
+
+        # Verify rejected clients.
+        for client in rejected:
+            status = self.receive_exactly(client, 1)
+            self.assertEqual(status, b"\x01")
+            client.close()
+
+class TestWorkerFailure(SocketTestCase):
+
+    def test_failure_after_dequeue_disconnects_client(self):
+        client = self.connect_client()
+        client.sendall(b"Trigger worker failure after dequeue")
+
+        status = self.receive_exactly(client, 1)
+        self.assertEqual(status, b"\x00")
+
+        self.assert_connection_closed(client)
+
+    def test_failure_after_active_registration_disconnects_client(self):
+        client = self.connect_client()
+        client.sendall(b"Trigger worker failure after active registration")
+
+        status = self.receive_exactly(client, 1)
+        self.assertEqual(status, b"\x00")
+
+        self.assert_connection_closed(client)
+
+    def test_failure_before_queue_insertion_rejects_client(self):
+        client = self.connect_client()
+        client.sendall(b"Trigger failure before queue insertion")
+
+        self.assert_connection_closed(client)
+
+        wait_for_log_count("Queue insertion failed", 1)
+        client.close()
+
+    def test_failure_after_queue_insertion_still_serves_client(self):
+        client = self.connect_client()
+        payload = b"Queue insertion has committed"
+
+        self.verify_echo(client, payload)
+
+        wait_for_log_count("Post-insertion exception", 1)
+        client.close()
+class TestQueueAllocationFailure(SocketTestCase):
         
-        """
-        failing_client = self.connect_client()
-        failing_client.sendall(b"Trigger injected worker failure")
+    def test_bad_alloc_rejects_one_client_and_preserves_resources(self):
+        baseline = proc_resource_counts()
 
-        try:
-            response = failing_client.recv(1024)
-        except ConnectionResetError:
-            response = b""
-        self.assertEqual(
-            response,
-            b"",
-            "Expected the injected worker failure to disconnect its client",
+        CONCURRENT_CLIENTS = 10
+        ITERATIONS_PER_CLIENT = 10
+
+        start_barrier = threading.Barrier(CONCURRENT_CLIENTS)
+
+        def run_client(client_id):
+            stats = {
+                "attempted": 0,
+                "connected": 0,
+                "closed_without_ack": 0,
+                "rejected": 0,
+                "successful": 0,
+                "errors": [],
+            }
+
+            start_barrier.wait()
+
+            for iteration in range(ITERATIONS_PER_CLIENT):
+                stats["attempted"] += 1
+                client = None
+
+                try:
+                    client = self.connect_client()
+                    stats["connected"] += 1
+
+                    # Wait for the server's queue-insertion acknowledgement.
+                    acknowledgement = self.receive_exactly(client, 1)
+
+                    if acknowledgement == b"":
+                        # Expected for a client affected by the injected
+                        # allocation failure.
+                        stats["closed_without_ack"] += 1
+                        continue
+
+                    if acknowledgement == b"\x01":
+                        stats["rejected"] += 1
+                        continue
+
+                    if acknowledgement != b"\x00":
+                        raise AssertionError(
+                            f"Unexpected acknowledgement: {acknowledgement!r}"
+                        )
+
+                    payload = (
+                        f"ALLOC_FAILURE_CLIENT_{client_id:02d}_"
+                        f"ITERATION_{iteration:02d}"
+                    ).encode()
+
+                    client.sendall(payload)
+
+                    response = self.receive_exactly(client, len(payload))
+
+                    if response != payload:
+                        raise AssertionError(
+                            f"Echo mismatch: expected={payload!r}, "
+                            f"received={response!r}"
+                        )
+
+                    stats["successful"] += 1
+
+                except Exception as error:
+                    stats["errors"].append(
+                        f"Client {client_id}, iteration {iteration}: {error}"
+                    )
+
+                finally:
+                    if client is not None:
+                        client.close()
+
+            return stats
+
+        # Run five clients concurrently, each making ten sequential connections.
+        with ThreadPoolExecutor(
+            max_workers=CONCURRENT_CLIENTS
+        ) as executor:
+            results = list(
+                executor.map(run_client, range(CONCURRENT_CLIENTS))
+            )
+
+        attempted = sum(r["attempted"] for r in results)
+        connected = sum(r["connected"] for r in results)
+        closed_without_ack = sum(r["closed_without_ack"] for r in results)
+        rejected = sum(r["rejected"] for r in results)
+        successful = sum(r["successful"] for r in results)
+        errors = [error for r in results for error in r["errors"]]
+
+        # Confirm that the actual allocator failure occurred.
+        wait_for_log_count("Reason=std::bad_alloc", 1, timeout=10)
+
+        self.assertEqual(attempted, CONCURRENT_CLIENTS * ITERATIONS_PER_CLIENT)
+        self.assertGreater(successful, 0)
+        self.assertGreater(
+            rejected + closed_without_ack,
+            0,
+            "Expected at least one client to be rejected by the allocation failure"
         )
-        failing_client.close()
 
-        # Verify that the surviving pool can continue to serve subsequent clients.
-        for index in range(1, 6):
-            with self.connect_client() as client:
-                payload = f"Worker recovery test {index}".encode()
-                self.verify_echo(client, payload)
+        self.assertEqual(
+            errors,
+            [],
+            "Unexpected client errors:\n" + "\n".join(errors)
+        )
+
+        print("\nAllocation failure test results:")
+        print(f"Attempts: {attempted}")
+        print(f"Connected: {connected}")
+        print(f"Successful echoes: {successful}")
+        print(f"Explicit rejections: {rejected}")
+        print(f"Closed without acknowledgement: {closed_without_ack}")
+        print(f"Unexpected errors: {len(errors)}")
+
+        # Verify that file descriptors and threads return to baseline.
+        wait_for_resource_counts(baseline, timeout=8)
+
 
 
 class TestAcceptErrors(SocketTestCase):
     def test_server_continues_after_econnaborted(self):
-        """The server accepts and serves a client after injected ECONNABORTED.
-        
-        """
-        # The runner starts this test with --test-accept-econnaborted.
         payload = b"Testing accept after ECONNABORTED"
         with self.connect_client() as client:
             self.verify_echo(client, payload)

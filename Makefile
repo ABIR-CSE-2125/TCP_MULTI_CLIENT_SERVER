@@ -16,9 +16,10 @@ COMMON_SOURCES = \
 	src/unique_socket.cpp \
 	src/active_client_guard.cpp \
 	src/logger.cpp \
-	src/client_connection.cpp
+	src/client_connection.cpp\
+	src/production_client_queue.cpp
 
-VALIDATION_SCENARIO_SOURCES = validation/scenario/test_scenario.cpp validation/composition/validation_dependencies.cpp validation/operation/simulated_accept.cpp validation/operation/worker_fault.cpp
+VALIDATION_SCENARIO_SOURCES = validation/scenario/test_scenario.cpp validation/composition/validation_dependencies.cpp validation/operation/simulated_accept.cpp validation/operation/worker_fault.cpp validation/queue/validation_client_queue.cpp
 
 COMMON_OBJECTS = $(patsubst %.cpp,build/%.o,$(COMMON_SOURCES))
 VALIDATION_SCENARIO_OBJECTS = $(patsubst %.cpp,build/%.o,$(VALIDATION_SCENARIO_SOURCES))

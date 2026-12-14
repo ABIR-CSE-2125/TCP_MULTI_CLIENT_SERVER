@@ -1,6 +1,7 @@
 #pragma once
 
 #include "thread_pool.hpp"
+#include "i_client_queue.hpp"
 
 void worker_fault_after_dequeue(WorkerCheckpoint checkpoint);
 

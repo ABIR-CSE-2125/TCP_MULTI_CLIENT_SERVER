@@ -7,6 +7,7 @@
 #include "scenario/test_scenario.hpp"
 #include "operation/simulated_accept.hpp"
 #include "composition/validation_dependencies.hpp"
+#include "validation/queue/validation_client_queue.hpp"
 
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -21,7 +22,6 @@
 constexpr const char *OWNER = "SERVER";
 volatile std::sig_atomic_t shutdown_requested = 0;
 
-
 void handle_shutdown_signal(int)
 {
     shutdown_requested = 1;
@@ -29,16 +29,6 @@ void handle_shutdown_signal(int)
 
 int main(int argc, char *argv[])
 {
-    int exit_status = 0;
-    auto scenario = parse_test_scenario(argc, argv);
-    if (!scenario)
-    {
-        std::cerr << "Invalid validation argument.\n";
-        return 1;
-    }
-    ValidationDependencies dependencies = create_validation_dependencies(*scenario);
-
-    // Load Config
     ServerConfig config;
     if (!load_config("config/server.conf", config))
     {
@@ -47,6 +37,18 @@ int main(int argc, char *argv[])
     }
     // Instantiate Logger
     Logger logger(config.log_level);
+
+    int exit_status = 0;
+    auto scenario = parse_test_scenario(argc, argv, logger);
+    if (!scenario)
+    {
+        std::cerr << "Invalid validation argument.\n";
+        return 1;
+    }
+
+    ValidationDependencies dependencies = create_validation_dependencies(*scenario);
+
+    // Load Config
     // Instantiate a new Socket Connection
     int socket_fd = create_socket(logger, OWNER, &socket);
     if (socket_fd < 0)
@@ -72,7 +74,7 @@ int main(int argc, char *argv[])
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
     // Create The Thread pool
-    ThreadPool thread_pool(config.num_thread, config, logger, dependencies.fault_hook);
+    ThreadPool thread_pool(config.num_thread, config, logger, *dependencies.client_queue, *dependencies.fault_hook);
     // Start accpeting and handling Clients
     bool server_running = true;
 

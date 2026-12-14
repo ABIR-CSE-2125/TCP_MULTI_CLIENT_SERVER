@@ -2,12 +2,17 @@
 #include "../scenario/test_scenario.hpp"
 #include "../operation/simulated_accept.hpp"
 #include "../operation/worker_fault.hpp"
+#include "../queue/validation_client_queue.hpp"
+#include "production_client_queue.hpp"
 #include <sys/socket.h>
+#include <memory>
 
     ValidationDependencies create_validation_dependencies(TestScenario scenario)
 {
     ValidationDependencies dependencies;
     dependencies.accept_operation = &accept;
+    dependencies.client_queue =
+        std::make_unique<ProductionClientQueue>();
 
     switch (scenario)
     {
@@ -31,6 +36,10 @@
         break;
     case TestScenario::WORKER_EXCEPTION_AFTER_QUEUE_INSERTION:
         dependencies.fault_hook = &worker_fault_after_queue_insertion;
+        break;
+    case TestScenario::WORKER_EXCEPTION_QUEUE_ALLOCATION_FAILURE:
+        dependencies.client_queue =
+            std::make_unique<ValidationClientQueue>();
         break;
 
     case TestScenario::NONE:

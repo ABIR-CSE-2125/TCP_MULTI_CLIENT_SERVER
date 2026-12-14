@@ -158,8 +158,10 @@ ThreadPool::ThreadPool(
     std::size_t num_threads,
     const ServerConfig &config_param,
     Logger &logger_param,
+    IClientQueue &client_queue,
     WorkerFaultHook fault_hook_param)
-    : config(config_param),
+    : client_queue(client_queue),
+      config(config_param),
       logger(logger_param),
       fault_hook(fault_hook_param)
 {
@@ -219,18 +221,17 @@ bool ThreadPool::enqueue_client(ClientConnection client_conn)
         }
         else
         {
-            AllocationFailure::fail_next_allocation = false;
             bool inserted = false;
             try
             {
                 if (fault_hook)
-                fault_hook(WorkerCheckpoint::BEFORE_QUEUE_INSERTION);
-                
+                    fault_hook(WorkerCheckpoint::BEFORE_QUEUE_INSERTION);
+
                 client_queue.push(std::move(client_conn));
                 inserted = true;
                 // throw std::runtime_error("Injected exception in enqueue_client");
                 if (fault_hook)
-                fault_hook(WorkerCheckpoint::AFTER_QUEUE_INSERTION);
+                    fault_hook(WorkerCheckpoint::AFTER_QUEUE_INSERTION);
             }
 
             catch (const std::exception &e)
@@ -241,7 +242,7 @@ bool ThreadPool::enqueue_client(ClientConnection client_conn)
                         LogLevel::ERROR,
                         OWNER,
                         context + " | Queue insertion failed | Reason=" + e.what());
-                        return false;
+                    return false;
                 }
                 else
                 {
@@ -250,7 +251,8 @@ bool ThreadPool::enqueue_client(ClientConnection client_conn)
                         OWNER,
                         context + " | Post-insertion exception | Reason=" + e.what());
                 }
-            }catch (...)
+            }
+            catch (...)
             {
                 if (!inserted)
                 {
@@ -258,7 +260,7 @@ bool ThreadPool::enqueue_client(ClientConnection client_conn)
                         LogLevel::ERROR,
                         OWNER,
                         context + " | Queue insertion failed | Reason=Unknown error");
-                        return false;
+                    return false;
                 }
                 else
                 {

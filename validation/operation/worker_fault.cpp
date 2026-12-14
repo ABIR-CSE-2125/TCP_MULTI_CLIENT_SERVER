@@ -7,7 +7,7 @@ void worker_fault_after_dequeue(WorkerCheckpoint checkpoint)
     if (checkpoint == WorkerCheckpoint::AFTER_DEQUEUE)
     {
         throw std::runtime_error(
-            "Injected exception after client dequeue");
+            "Injected exception after client dequeue"); 
     }
 }
 
@@ -27,7 +27,6 @@ void worker_fault_after_queue_insertion(WorkerCheckpoint checkpoint)
             "Injected exception after queue insertion");
     }
 }
-
 void worker_fault_before_queue_insertion(WorkerCheckpoint checkpoint)
 {
     if (checkpoint == WorkerCheckpoint::BEFORE_QUEUE_INSERTION)
@@ -36,4 +35,5 @@ void worker_fault_before_queue_insertion(WorkerCheckpoint checkpoint)
             "Injected exception before queue insertion");
     }
 }
+
 

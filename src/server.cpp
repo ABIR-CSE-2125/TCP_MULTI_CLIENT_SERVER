@@ -4,6 +4,7 @@
 #include "unique_socket.hpp"
 #include "logger.hpp"
 #include "client_connection.hpp"
+#include "production_client_queue.hpp"
 //=======================================================
 #include <netinet/in.h>
 #include <iostream>
@@ -17,7 +18,7 @@
 constexpr const char *OWNER = "SERVER";
 volatile std::sig_atomic_t shutdown_requested = 0;
 
-    void handle_shutdown_signal(int)
+void handle_shutdown_signal(int)
 {
     shutdown_requested = 1;
 }
@@ -36,17 +37,17 @@ int main()
     // Instantiate Logger
     Logger logger(config.log_level);
     // Instantiate a new Socket Connection
-    int socket_fd = create_socket(logger, OWNER,&socket);
+    int socket_fd = create_socket(logger, OWNER, &socket);
     if (socket_fd < 0)
         return 1;
     // BIND SOCKET
-    if (!bind_socket(socket_fd, config.server_ip, config.server_port, logger, OWNER,&bind))
+    if (!bind_socket(socket_fd, config.server_ip, config.server_port, logger, OWNER, &bind))
     {
         close(socket_fd);
         return 1;
     }
     // START LISTENING
-    if (!start_listening(socket_fd, config.listen_backlog, logger, OWNER,&listen))
+    if (!start_listening(socket_fd, config.listen_backlog, logger, OWNER, &listen))
     {
         close(socket_fd);
         return 1;
@@ -59,8 +60,10 @@ int main()
     // Registe Signals to Signal Handler
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
+    ProductionClientQueue client_queue;
     // Create The Thread pool
-    ThreadPool thread_pool(config.num_thread, config, logger);
+    ThreadPool thread_pool(config.num_thread, config, logger,
+                           client_queue);
     // Start accpeting and handling Clients
     bool server_running = true;
 

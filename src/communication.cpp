@@ -3,6 +3,7 @@
 #include "logger.hpp"
 //====================================================
 #include <cstdio>
+#include <unistd.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <iostream>
@@ -20,10 +21,18 @@ int create_socket(Logger &logger, const std::string &owner, SocketOperation sock
     if (socket_fd < 0)
     {
         int error_code = errno;
-        logger.log(
-            LogLevel::ERROR,
-            owner,
-            std::string("socket creation failed: ") + strerror(error_code));
+        logger.log(LogLevel::ERROR, owner, std::string("socket creation failed: ") + strerror(error_code));
+        return -1;
+    }
+    int opt = 1;
+
+    if (setsockopt(socket_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0)
+    {
+        int error_code = errno;
+
+        logger.log(LogLevel::ERROR, owner, std::string("SO_REUSEADDR configuration failed: ") + strerror(error_code));
+
+        close(socket_fd);
         return -1;
     }
 
@@ -50,20 +59,14 @@ bool bind_socket(int socket_fd, const std::string &ip_address, int port, Logger 
     {
         // perror("IP address conversion failed");
         int error_code = errno;
-        logger.log(
-            LogLevel::ERROR,
-            owner,
-            std::string("IP address conversion failed: ") + strerror(error_code));
+        logger.log(LogLevel::ERROR, owner, std::string("IP address conversion failed: ") + strerror(error_code));
         return false;
     }
 
     if (ip_status == 0)
     {
         // std::cerr << "Invalid IP address format\n";
-        logger.log(
-            LogLevel::ERROR,
-            owner,
-            std::string("Invalid IP Address | IP: " + ip_address));
+        logger.log(LogLevel::ERROR, owner, std::string("Invalid IP Address | IP: " + ip_address));
         return false;
     }
 
@@ -178,7 +181,7 @@ ssize_t receive_data(int socket_fd, char *buffer, std::size_t buffer_size)
     return recv(socket_fd, buffer, buffer_size, 0);
 }
 
-bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &logger, const std::string &owner,const std::string &context)
+bool send_all(int socket_fd, const char *data, std::size_t data_size, Logger &logger, const std::string &owner, const std::string &context)
 {
     std::size_t total_bytes_sent = 0;
     while (total_bytes_sent < data_size)
@@ -260,7 +263,7 @@ void handle_client(int client_socket_fd, const ServerConfig &config, Logger &log
                 logger.log(
                     LogLevel::WARN,
                     owner,
-                    context +  " | Connection reset by peer | Reason: " + strerror(error_code));
+                    context + " | Connection reset by peer | Reason: " + strerror(error_code));
             }
             else if (error_code == ENOTCONN)
             {
@@ -292,13 +295,13 @@ void handle_client(int client_socket_fd, const ServerConfig &config, Logger &log
             logger.log(LogLevel::INFO, owner, context + " | Connection Closed");
             break;
         }
-        logger.log(LogLevel::DEBUG, owner, 
-                                context + " | Data Received | Size: " + std::to_string(bytes_received) + " bytes");
+        logger.log(LogLevel::DEBUG, owner,
+                   context + " | Data Received | Size: " + std::to_string(bytes_received) + " bytes");
         if (!send_all(
                 client_socket_fd,
                 buffer.data(),
                 static_cast<std::size_t>(bytes_received),
-                logger, owner,context))
+                logger, owner, context))
         {
             break;
         }

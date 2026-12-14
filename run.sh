@@ -8,8 +8,8 @@ cd "$PROJECT_DIR"
 MODE="${1:-production}"
 shift || true
 
-echo "Building TCP Server..."
-make
+echo "Building TCP Server ($MODE)..."
+make "$MODE"
 
 case "$MODE" in
     production)
